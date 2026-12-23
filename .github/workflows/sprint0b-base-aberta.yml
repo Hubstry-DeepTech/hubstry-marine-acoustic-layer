@@ -79,19 +79,48 @@ jobs:
       - name: Contar gravações e anotações
         shell: python
         run: |
-          import collections, csv, io, os, wave, zipfile
+          import collections, csv, io, os, struct, zipfile
+
+          FORMATOS = {1: "inteiro", 3: "ponto flutuante", 65534: "extensível"}
+
+          # O módulo wave do Python só lê áudio inteiro; a base usa ponto flutuante. Aqui se lê só o cabeçalho.
+          def cabecalho(f):
+              riff = f.read(12)
+              if len(riff) < 12 or riff[:4] != b"RIFF" or riff[8:] != b"WAVE":
+                  raise ValueError("não é WAV")
+              fmt = None
+              while True:
+                  bloco = f.read(8)
+                  if len(bloco) < 8:
+                      raise ValueError("cabeçalho incompleto")
+                  nome, tamanho = bloco[:4], struct.unpack("<I", bloco[4:])[0]
+                  if nome == b"data":
+                      if fmt is None or not fmt[2] or not fmt[3]:
+                          raise ValueError("formato ausente")
+                      return FORMATOS.get(fmt[0], str(fmt[0])), fmt[5], fmt[1], fmt[2], tamanho / fmt[3]
+                  corpo = f.read(tamanho + tamanho % 2)
+                  if nome == b"fmt ":
+                      fmt = struct.unpack("<HHIIHH", corpo[:16])
 
           base = zipfile.ZipFile(os.path.join(os.environ["WORKDIR"], "base.zip"))
           audios = collections.defaultdict(set)
           rotulos = collections.defaultdict(collections.Counter)
-          amostra, citados = {}, collections.defaultdict(set)
+          citados = collections.defaultdict(set)
+          formatos = collections.defaultdict(collections.Counter)
+          horas, ilegiveis = collections.Counter(), collections.Counter()
           for nome in base.namelist():
               p = nome.split("/")
               if nome.lower().endswith(".wav") and "audio" in p:
                   i = p.index("audio")
                   chave = (p[i - 1], p[i + 1])
                   audios[chave].add(p[-1])
-                  amostra.setdefault(chave, nome)
+                  try:
+                      with base.open(nome) as f:
+                          tipo, bits, canais, taxa, segundos = cabecalho(f)
+                      formatos[chave][f"{taxa} Hz, {bits} bits {tipo}, {canais} canal(is)"] += 1
+                      horas[chave] += segundos / 3600
+                  except (ValueError, struct.error):
+                      ilegiveis[chave] += 1
               elif nome.lower().endswith(".csv") and "annotations" in p:
                   parte = p[p.index("annotations") - 1]
                   with base.open(nome) as f:
@@ -101,19 +130,18 @@ jobs:
                           citados[chave].add(linha["filename"])
           if not audios or not rotulos:
               raise SystemExit("::error::Estrutura inesperada: sem áudios ou sem anotações")
-          print("parte | conjunto | áudios | anotações | sem áudio correspondente | Hz | duração do 1º (s)")
+          print("parte | conjunto | áudios | anotações | citados sem áudio | cabeçalhos ilegíveis | horas | formatos")
           faltas = 0
           for chave in sorted(set(audios) | set(rotulos)):
               falta = len(citados[chave] - audios[chave])
               faltas += falta
-              taxa = duracao = "-"
-              if chave in amostra:
-                  with base.open(amostra[chave]) as f, wave.open(f) as w:
-                      taxa, duracao = w.getframerate(), round(w.getnframes() / w.getframerate())
-              print(*chave, len(audios[chave]), sum(rotulos[chave].values()), falta, taxa, duracao, sep=" | ")
+              print(*chave, len(audios[chave]), sum(rotulos[chave].values()), falta, ilegiveis[chave],
+                    round(horas[chave], 1), dict(formatos[chave]), sep=" | ")
           total = sum(rotulos.values(), collections.Counter())
-          print("Total de áudios:", sum(map(len, audios.values())))
+          print("Total de áudios:", sum(map(len, audios.values())), "| horas:", round(sum(horas.values()), 1))
           print("Total de anotações:", sum(total.values()), dict(sorted(total.items())))
+          if sum(ilegiveis.values()):
+              print(f"::warning::{sum(ilegiveis.values())} áudios com cabeçalho ilegível")
           if faltas:
               print(f"::warning::{faltas} arquivos citados nas anotações sem áudio correspondente")
 
