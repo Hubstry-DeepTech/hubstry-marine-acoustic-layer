@@ -1,0 +1,77 @@
+name: Pipeline sprint 0 (teste de download)
+
+# Pergunta única: a máquina do GitHub consegue baixar a base da UFSC/BIOSONAR com integridade?
+# Baixa uma anotação e um áudio (41 MB), compara tamanho e SHA-256 com os valores publicados pela origem e apaga tudo.
+# Não usa nuvem, credencial, artefato, cache nem código do repositório, e não analisa o áudio.
+#
+# Fonte: Sauerbronn, F. et al. PAM Recordings of Seismic Surveys - IBAMA Regulations in Brazil - part1,
+# Mendeley Data, v2, DOI 10.17632/w9b5z7znst.2. Licença CC BY-NC 4.0: uso não comercial, com atribuição.
+# Os SHA-256 abaixo identificam os arquivos; não alteram a licença dos dados nem a deste repositório.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sprint0-download
+  cancel-in-progress: false
+
+jobs:
+  download:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WORKDIR: /tmp/hmal-sprint0
+      BASE_URL: https://data.mendeley.com/public-files/datasets/w9b5z7znst/files
+    steps:
+      - name: Baixar e conferir
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          rm -rf "$WORKDIR"
+          mkdir "$WORKDIR"
+
+          # Só rótulo, código HTTP, bytes, tempo e hash vão para o log: nunca conteúdo, caminho ou endereço final.
+          conferir() {
+            local rotulo="$1" id="$2" bytes="$3" sha="$4"
+            local destino="$WORKDIR/arquivo" http rc=0 inicio fim obtidos calculado
+            inicio=$(date +%s)
+            http=$(curl --silent --location --proto '=https' --proto-redir '=https' --max-redirs 5 \
+              --connect-timeout 30 --max-time 300 --retry 2 --retry-delay 10 --max-filesize 60000000 \
+              --output "$destino" --write-out '%{http_code}' \
+              "$BASE_URL/$id/file_downloaded" 2>/dev/null) || rc=$?
+            fim=$(date +%s)
+            if [ "$rc" -ne 0 ] || [ "$http" != "200" ]; then
+              echo "::error::$rotulo: download falhou (HTTP ${http:-000}, curl $rc)"
+              return 1
+            fi
+            obtidos=$(stat --format=%s "$destino")
+            calculado=$(sha256sum < "$destino" | cut -d' ' -f1)
+            rm -f "$destino"
+            echo "$rotulo: HTTP $http, $obtidos bytes em $((fim - inicio)) s, SHA-256 $calculado"
+            if [ "$obtidos" != "$bytes" ]; then
+              echo "::error::$rotulo: tamanho diferente do publicado ($bytes bytes)"
+              return 1
+            fi
+            if [ "$calculado" != "$sha" ]; then
+              echo "::error::$rotulo: SHA-256 diferente do publicado"
+              return 1
+            fi
+            echo "$rotulo: íntegro"
+          }
+
+          conferir "anotação LPS_011" 6ce8ea78-de28-4c3e-84b7-967a10189569 2664 \
+            82687afbf3131e609a939ffd020cf69f0ea1d9a1772aabf0d45bf17230d05d25
+          conferir "áudio LPS_011" 87049425-1502-4a26-94e1-62569d3a7f2b 41229356 \
+            c036a9b1557258d8f0cde5a41697867bb7ac7d86e3278ca1afd473a4fa009e41
+
+      - name: Apagar arquivos temporários
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$WORKDIR"
+          test ! -e "$WORKDIR"
+          echo "Arquivos temporários apagados"
