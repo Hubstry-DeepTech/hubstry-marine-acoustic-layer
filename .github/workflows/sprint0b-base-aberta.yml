@@ -21,7 +21,7 @@ jobs:
   inventario:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 200
     env:
       WORKDIR: /tmp/hmal-sprint0b
       DATA_URL: https://zenodo.org/records/18832958/files/2026_BioDCASE_development_set.zip?download=1
@@ -39,19 +39,34 @@ jobs:
             echo "::error::Espaço em disco insuficiente: $livre bytes livres"
             exit 1
           fi
-          rc=0
+          # Servidor lento: cada tentativa retoma o arquivo de onde a anterior parou, em vez de recomeçar.
+          arquivo="$WORKDIR/base.zip"
           inicio=$(date +%s)
-          http=$(curl --silent --location --proto '=https' --proto-redir '=https' --max-redirs 5 \
-            --connect-timeout 30 --max-time 1500 --speed-limit 200000 --speed-time 60 \
-            --retry 2 --retry-delay 20 --max-filesize 7000000000 \
-            --output "$WORKDIR/base.zip" --write-out '%{http_code}' "$DATA_URL" 2>/dev/null) || rc=$?
-          fim=$(date +%s)
-          if [ "$rc" -ne 0 ] || [ "$http" != "200" ]; then
-            rm -f "$WORKDIR/base.zip"
-            echo "::error::Download falhou (HTTP ${http:-000}, curl $rc)"
+          completo=nao
+          for tentativa in 1 2 3 4 5 6 7 8; do
+            rc=0
+            http=$(curl --silent --fail --location --proto '=https' --proto-redir '=https' --max-redirs 5 \
+              --connect-timeout 30 --max-time 1200 --speed-limit 50000 --speed-time 60 \
+              --max-filesize 7000000000 --continue-at - \
+              --output "$arquivo" --write-out '%{http_code}' "$DATA_URL" 2>/dev/null) || rc=$?
+            recebidos=0
+            if [ -f "$arquivo" ]; then recebidos=$(stat --format=%s "$arquivo"); fi
+            echo "Tentativa $tentativa: HTTP ${http:-000}, curl $rc, $recebidos bytes acumulados em $(($(date +%s) - inicio)) s"
+            if [ "$rc" -eq 0 ]; then
+              completo=sim
+              break
+            fi
+            # 22 = resposta de erro do servidor; em 4xx, insistir não adianta (exceto 429, excesso de pedidos).
+            if [ "$rc" -eq 22 ] && [ "${http:0:1}" = "4" ] && [ "$http" != "429" ]; then
+              break
+            fi
+            sleep 20
+          done
+          if [ "$completo" != "sim" ]; then
+            rm -f "$arquivo"
+            echo "::error::Download incompleto (HTTP ${http:-000}, curl $rc)"
             exit 1
           fi
-          echo "HTTP $http, $(stat --format=%s "$WORKDIR/base.zip") bytes em $((fim - inicio)) s"
           md5=$(md5sum < "$WORKDIR/base.zip" | cut -d' ' -f1)
           echo "MD5 $md5"
           echo "SHA-256 $(sha256sum < "$WORKDIR/base.zip" | cut -d' ' -f1)"
