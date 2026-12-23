@@ -1,0 +1,111 @@
+name: Pipeline sprint 0b (base aberta de baleias)
+
+# Pergunta única: a máquina do GitHub consegue baixar, com integridade, uma base real anotada por especialistas?
+# Baixa um arquivo (5,6 GB), compara o MD5 publicado pela origem, conta gravações e anotações e apaga tudo.
+# Não usa nuvem, credencial, artefato, cache nem código do repositório, e não aplica nenhum detector.
+#
+# Fonte: Jean-Labadye, L. et al. (2026). 2026 BioDCASE Task 2: Development set, v2. Zenodo.
+# DOI 10.5281/zenodo.18832958. Licença CC BY 4.0. Derivada da AcousticTrends BlueFinLibrary (Miller et al., 2021).
+# Os hashes identificam o arquivo; não alteram a licença dos dados nem a deste repositório.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sprint0b-base-aberta
+  cancel-in-progress: false
+
+jobs:
+  inventario:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WORKDIR: /tmp/hmal-sprint0b
+      DATA_URL: https://zenodo.org/records/18832958/files/2026_BioDCASE_development_set.zip?download=1
+      DATA_MD5: 1105fa1f707fe9f270ccc3ad05ddb7d0
+    steps:
+      - name: Baixar e conferir
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          rm -rf "$WORKDIR"
+          mkdir "$WORKDIR"
+          livre=$(df --output=avail -B1 /tmp | tail -1)
+          if [ "$livre" -lt 8000000000 ]; then
+            echo "::error::Espaço em disco insuficiente: $livre bytes livres"
+            exit 1
+          fi
+          rc=0
+          inicio=$(date +%s)
+          http=$(curl --silent --location --proto '=https' --proto-redir '=https' --max-redirs 5 \
+            --connect-timeout 30 --max-time 1500 --speed-limit 200000 --speed-time 60 \
+            --retry 2 --retry-delay 20 --max-filesize 7000000000 \
+            --output "$WORKDIR/base.zip" --write-out '%{http_code}' "$DATA_URL" 2>/dev/null) || rc=$?
+          fim=$(date +%s)
+          if [ "$rc" -ne 0 ] || [ "$http" != "200" ]; then
+            rm -f "$WORKDIR/base.zip"
+            echo "::error::Download falhou (HTTP ${http:-000}, curl $rc)"
+            exit 1
+          fi
+          echo "HTTP $http, $(stat --format=%s "$WORKDIR/base.zip") bytes em $((fim - inicio)) s"
+          md5=$(md5sum < "$WORKDIR/base.zip" | cut -d' ' -f1)
+          echo "MD5 $md5"
+          echo "SHA-256 $(sha256sum < "$WORKDIR/base.zip" | cut -d' ' -f1)"
+          if [ "$md5" != "$DATA_MD5" ]; then
+            echo "::error::MD5 diferente do publicado"
+            exit 1
+          fi
+          echo "Base íntegra"
+
+      - name: Contar gravações e anotações
+        shell: python
+        run: |
+          import collections, csv, io, os, wave, zipfile
+
+          base = zipfile.ZipFile(os.path.join(os.environ["WORKDIR"], "base.zip"))
+          audios = collections.defaultdict(set)
+          rotulos = collections.defaultdict(collections.Counter)
+          amostra, citados = {}, collections.defaultdict(set)
+          for nome in base.namelist():
+              p = nome.split("/")
+              if nome.lower().endswith(".wav") and "audio" in p:
+                  i = p.index("audio")
+                  chave = (p[i - 1], p[i + 1])
+                  audios[chave].add(p[-1])
+                  amostra.setdefault(chave, nome)
+              elif nome.lower().endswith(".csv") and "annotations" in p:
+                  parte = p[p.index("annotations") - 1]
+                  with base.open(nome) as f:
+                      for linha in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig")):
+                          chave = (parte, linha["dataset"])
+                          rotulos[chave][linha["annotation"]] += 1
+                          citados[chave].add(linha["filename"])
+          if not audios or not rotulos:
+              raise SystemExit("::error::Estrutura inesperada: sem áudios ou sem anotações")
+          print("parte | conjunto | áudios | anotações | sem áudio correspondente | Hz | duração do 1º (s)")
+          faltas = 0
+          for chave in sorted(set(audios) | set(rotulos)):
+              falta = len(citados[chave] - audios[chave])
+              faltas += falta
+              taxa = duracao = "-"
+              if chave in amostra:
+                  with base.open(amostra[chave]) as f, wave.open(f) as w:
+                      taxa, duracao = w.getframerate(), round(w.getnframes() / w.getframerate())
+              print(*chave, len(audios[chave]), sum(rotulos[chave].values()), falta, taxa, duracao, sep=" | ")
+          total = sum(rotulos.values(), collections.Counter())
+          print("Total de áudios:", sum(map(len, audios.values())))
+          print("Total de anotações:", sum(total.values()), dict(sorted(total.items())))
+          if faltas:
+              print(f"::warning::{faltas} arquivos citados nas anotações sem áudio correspondente")
+
+      - name: Apagar arquivos temporários
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$WORKDIR"
+          test ! -e "$WORKDIR"
+          echo "Arquivos temporários apagados"
