@@ -1,0 +1,22 @@
+Dados de terceiros: 2026 BioDCASE Task 2: Development set, v2
+
+Autoria:  Jean-Labadye, L.; Parcerisas, C.; Miller, B.; Cazau, D. e demais autores listados no registro
+Registro: https://doi.org/10.5281/zenodo.18832958
+Origem:   derivada da AcousticTrends BlueFinLibrary (Miller et al., 2021)
+Licença:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+          https://creativecommons.org/licenses/by/4.0/
+
+Uso comercial permitido, com atribuição e indicação das modificações.
+
+Alcance: esta licença vale somente para os dados acima e para as anotações que os acompanham.
+Não se aplica ao código do HMAL nem ao da pipeline, regidos pelo arquivo LICENSE na raiz do repositório.
+
+Snapshot usado: 2026_BioDCASE_development_set.zip, 5.591.313.490 bytes
+MD5 publicado pela origem:     1105fa1f707fe9f270ccc3ad05ddb7d0
+SHA-256 calculado na recepção: 8d12a38d18488c4611605a6434307445d4f0123e4d3e87676dad8a05378fd57d
+Os hashes identificam o arquivo; não definem nem alteram o alcance da licença.
+
+Modificações até aqui: nenhuma.
+
+Separação: a base UFSC/BIOSONAR (DOI 10.17632/w9b5z7znst.2, CC BY-NC 4.0) não faz parte deste conjunto.
+Se for usada, com autorização, ficará em armazenamento e tabelas próprios.
