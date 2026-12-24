@@ -1,9 +1,9 @@
 # Pré-Registro Exploratório: Relações entre Medidas Acústicas Comparáveis de Unidades Vocais Distintas no HMAL
 
 **ID do Protocolo:** `HMAL-PREREG-2026-001`  
-**Versão:** `1.3.2-draft` (emenda de 01/11/2026: retirada dos candidatos sem acesso verificado a dados)  
+**Versão:** `1.4.0-draft` (emenda de 24/12/2026: H3 passa a protocolo próprio; H1 e H2 inalteradas desde a 1.3.2)  
 **Status:** CANDIDATO A CONGELAMENTO NÍVEL 1 — protocolo exploratório e de viabilidade. Nível 1 autoriza apenas análise de viabilidade/estimativa exploratória; não autoriza inferência confirmatória. Nível 2 exige protocolo confirmatório futuro, com versão e hash próprios.  
-**Data da revisão:** 01/11/2026 (versão anterior: 30/10/2026)  
+**Data da revisão:** 24/12/2026 (versão anterior: 01/11/2026)  
 **Autor:** Guilherme Gonçalves Machado (Hubstry Deep Tech)  
 **Repositório alvo:** `Hubstry-DeepTech/hubstry-marine-acoustic-layer`  
 **Operador:** `guilhermemachado.ceo@hubstry.dev`  
@@ -322,6 +322,8 @@ Esse registro é um descritor matemático do mapeamento HMAL, não uma proporç�
 
 ### 6.4 H3 — utilidade como filtro de controle de qualidade para detecções PAMGuard (engenharia secundária)
 
+> **Emenda 1.4.0 (24/12/2026).** H3 passa a ser regida por [`lab/PREREGISTRATION_H3.md`](PREREGISTRATION_H3.md), que define base, detector aberto no lugar do PAMGuard, hipóteses nula e alternativa, controles, critérios de decisão e de interrupção. A inclusão da baleia-fin vale somente para H3. O texto abaixo é mantido como histórico da v1.3.2; em caso de conflito sobre H3, prevalece o novo protocolo. As Seções 1 a 5, 6.1 a 6.3 e o resultado `H1_NOT_OPERATIONALIZABLE_THIS_PHASE` não mudam. As referências à v1.3.2 no congelamento do Nível 1 (Seções 9.5 e 10.1) continuam valendo para H1, cujo conteúdo é o mesmo.
+
 H3 será mantida apenas como hipótese de engenharia: avaliar se um escore de QA calculado sobre detecções do PAMGuard ajuda a distinguir detecções rotuladas como verdadeiros positivos de falsos positivos/transientes, em conjunto de avaliação com rótulos independentes.
 
 H3 não é evidência da hipótese bioacústica H1. O escore não poderá usar como prova de organização biológica os harmônicos de uma mesma vocalização. A avaliação deverá separar treino/validação/teste por gravação, dia ou implantação, evitando que janelas do mesmo evento ou gravação apareçam em partições diferentes. AUC e intervalos de confiança serão reportados como métricas de engenharia. O valor AUC > 0,65 poderá ser mantido como meta exploratória, não como prova científica da hipótese H1.
@@ -564,4 +566,6 @@ Em relação à versão 1.2.0-draft:
 
 10. **v1.3.2 (emenda de 01/11/2026):** retirados os candidatos 2 (Chagos) e 3 (Atlântico Norte), registrados sem diligência de acesso concluída; H1 declarada `H1_NOT_OPERATIONALIZABLE_THIS_PHASE` após o NO-GO do candidato 1; criada a separação entre lista de prospecção e candidato elegível, com oito requisitos documentados, inclusive amostra real do material (Seção 2.1, emenda 1.3.2); regras de ordem e prazos da v1.3.1 mantidas como histórico; referências de congelamento alinhadas à v1.3.2.
 
-**Estado final:** versão 1.3.2-draft, candidata a congelamento do Nível 1, com resultado `H1_NOT_OPERATIONALIZABLE_THIS_PHASE`. O Nível 1 autoriza somente protocolo exploratório/viabilidade após os critérios da Seção 10.1; não autoriza inferência confirmatória. O Nível 2 depende de replicação biológica independente, simulação de poder, modelo nulo biologicamente fundamentado, mensuração comparável e congelamento/hash separados.
+11. **v1.4.0 (emenda de 24/12/2026):** H3 transferida para protocolo próprio (`lab/PREREGISTRATION_H3.md`), com base aberta de baleia-azul e baleia-fin, antes de qualquer detector ou métrica aplicados a ela. H1 e H2 sem alteração.
+
+**Estado final:** versão 1.4.0-draft; para H1, conteúdo idêntico ao da 1.3.2-draft, candidata a congelamento do Nível 1, com resultado `H1_NOT_OPERATIONALIZABLE_THIS_PHASE`. O Nível 1 autoriza somente protocolo exploratório/viabilidade após os critérios da Seção 10.1; não autoriza inferência confirmatória. O Nível 2 depende de replicação biológica independente, simulação de poder, modelo nulo biologicamente fundamentado, mensuração comparável e congelamento/hash separados.
