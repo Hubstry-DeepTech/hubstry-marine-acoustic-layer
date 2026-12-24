@@ -17,6 +17,10 @@ P, FAT = "hmal-dados-piloto", "0X0X0X-0X0X0X-0X0XZZ"
 MUDANCAS = ("create", "link", "enable", "add-iam-policy-binding", "create-oidc", "query")
 
 
+# Leituras e mudanças que só respondem depois de ligar as APIs do projeto.
+COM_API = ("budgets", "quotas", "buckets", "iam service-accounts", "iam workload", "iam roles", "bq ")
+
+
 class Queda(Exception):
     """Simula a sessão do Cloud Shell caindo no meio."""
 
@@ -30,7 +34,10 @@ class NuvemFalsa:
     def __call__(self, c):
         texto = " ".join(c)
         if self.negar and self.negar in texto:
-            return 1, "", "PERMISSION_DENIED"
+            return 1, "", "PERMISSION_DENIED: caller does not have permission"
+        if ("projeto" in self.r and "services enable" not in texto and not self.r.get("apis")
+                and any(x in texto for x in COM_API)):
+            return 1, "", "PERMISSION_DENIED: X API has not been used in project 42 before or it is disabled."
         if any(x in MUDANCAS for x in c):
             if self.cair_em is not None and len(self.mudancas) == self.cair_em:
                 raise Queda
@@ -105,7 +112,7 @@ class NuvemFalsa:
         elif "projects link" in t:
             r["faturamento"] = f"billingAccounts/{self.op(c, 'billing-account')}"
         elif "services enable" in t:
-            pass
+            r["apis"] = True
         elif "budgets create" in t:
             r.setdefault("orcamentos", []).append({
                 "displayName": self.op(c, "display-name"),
@@ -189,6 +196,7 @@ def test_cria_tudo_e_confere():
     ordem = [next(i for i, m in enumerate(f.mudancas) if x in m) for x in
              ("projects link", "budgets create", "preferences create", "buckets create")]
     assert ordem == sorted(ordem), "os controles de gasto vêm antes do armazenamento"
+    assert "AINDA NÃO APLICADA" in tela and "Todos os itens foram conferidos, inclusive a cota diária" in tela
     assert "--preferred-value=10240" in next(m for m in f.mudancas if "preferences create" in m)
     assert not any("dataEditor" in m and cfg.DEFINITIVO in m for m in f.mudancas)
 
@@ -196,7 +204,7 @@ def test_cria_tudo_e_confere():
 def test_repetir_nao_altera_nada(pronta):
     antes = copy.deepcopy(pronta.r)
     ok, tela = rodar(pronta, resposta="não deveria perguntar")
-    assert ok and "NUMERO=42" in tela and not pronta.mudancas and pronta.r == antes
+    assert ok and "NUMERO=42" in tela and "APLICADA: 10 GiB" in tela and not pronta.mudancas and pronta.r == antes
 
 
 def test_recusa_e_modo_de_conferencia_nao_alteram():
@@ -272,16 +280,51 @@ def test_configuracao_incompativel_para_sem_alterar(pronta, caso):
 
 def test_leitura_negada_nao_vira_ausencia(pronta):
     pronta.negar = "buckets describe"
-    with pytest.raises(cfg.Parar, match="recusada"):
+    with pytest.raises(cfg.Parar, match="acesso recusado"):
         rodar(pronta)
     assert not pronta.mudancas
 
 
-def test_cota_recusada_vira_aviso():
+def test_api_desligada_nao_vira_ausencia(pronta):
+    """Recurso escondido pela API desligada é conferido depois de ligá-la, antes de criar qualquer coisa."""
+    pronta.r["apis"] = False
+    pronta.r["balde"]["location"] = "EU"
+    linhas = []
+    n = cfg.Nuvem(P, "origem", rodar=pronta, dormir=lambda _: None, dizer=linhas.append)
+    assert not cfg.principal(n, perguntar=lambda _: "nao")
+    assert "API desligada  armazenamento" in "\n".join(linhas) and not pronta.mudancas
+    with pytest.raises(cfg.Parar, match="diferente do esperado"):
+        rodar(pronta)
+    assert len(pronta.mudancas) == 1 and "services enable" in pronta.mudancas[0]
+
+
+def test_cota_recusada_aparece_como_conferencia_parcial():
     f = NuvemFalsa()
     f.negar = "preferences create"
     ok, tela = rodar(f)
-    assert ok and "Aviso: cota diária não aplicada" in tela
+    assert ok and "CONFERÊNCIA PARCIAL" in tela and "cota diária: NÃO APLICADA" in tela
+    assert "Todos os itens foram conferidos" not in tela
+
+
+def test_permissoes_herdadas_ilegiveis_aparecem_como_conferencia_parcial(pronta):
+    pronta.negar = "get-ancestors-iam-policy"
+    ok, tela = rodar(pronta)
+    assert ok and "CONFERÊNCIA PARCIAL" in tela and "permissões herdadas: não conferidas" in tela
+
+
+@pytest.mark.parametrize("erro,tipo", [
+    ("ERROR: PERMISSION_DENIED: Cloud IAM API has not been used in project 1 before", cfg.ApiDesligada),
+    ("ERROR: PERMISSION_DENIED: Permission denied (or it may not exist)", cfg.Parar),
+    ("ERROR: tempo esgotado", cfg.Parar),
+    ("ERROR: gs://x not found: 404.", None), ("BigQuery error: Not found: Dataset x", None),
+])
+def test_diferencia_as_respostas_do_google(erro, tipo):
+    n = cfg.Nuvem(P, "origem", rodar=lambda _: (1, "", erro))
+    if tipo is None:
+        assert n.ler("x") is None
+    else:
+        with pytest.raises(tipo):
+            n.ler("x")
 
 
 def test_projeto_de_origem_e_protegido():

@@ -63,18 +63,29 @@ TABELAS = {
                  "uso_comercial_permitido BOOL!",
     "anotacoes": "anotacao_id STRING!, gravacao_id STRING!, rotulo STRING!, anotador STRING, freq_min_hz FLOAT64!, "
                  "freq_max_hz FLOAT64!, inicio TIMESTAMP!, fim TIMESTAMP!, arquivo_anotacao STRING!, "
-                 "arquivo_anotacao_sha256 STRING!, origem_anotacao STRING!",
+                 "arquivo_anotacao_sha256 STRING!, origem_anotacao STRING!, ressalva STRING",
     "splits": "split_id STRING!, versao_split STRING!, gravacao_id STRING!, papel STRING!, congelado_em TIMESTAMP!, "
               "manifesto_sha256 STRING!",
 }
 TIPOS_API = {"INT64": "INTEGER", "FLOAT64": "FLOAT", "BOOL": "BOOLEAN"}
 
-AUSENTE = re.compile(r"NOT_FOUND|not found|404|does not exist|SERVICE_DISABLED|has not been used", re.I)
+# Três situações diferentes, testadas nesta ordem: a mensagem de API desligada também fala em permissão.
+API_DESLIGADA = re.compile(r"SERVICE_DISABLED|has not been used|accessNotConfigured|API .*not enabled", re.I)
+ACESSO_RECUSADO = re.compile(r"PERMISSION_DENIED|does not have permission|access denied|forbidden|\b403\b", re.I)
+AUSENTE = re.compile(r"NOT_FOUND|not found|does not exist|\b404\b", re.I)
 PUBLICO = {"allUsers", "allAuthenticatedUsers"}
 
 
 class Parar(Exception):
     """Interrompe a execução com uma mensagem para o responsável."""
+
+
+class ApiDesligada(Exception):
+    """Não dá para saber se o recurso existe enquanto a API dele estiver desligada."""
+
+
+class Ressalva(str):
+    """Item que não pôde ser confirmado por inteiro, mas não impede o uso."""
 
 
 def executar(comando):
@@ -102,17 +113,22 @@ class Nuvem:
         self.sa = f"serviceAccount:{self.email}"
         self.papel = f"projects/{projeto}/roles/{PAPEL}"
         self.numero = None
-        self.avisos, self.sem_cota = [], False
+        self.sem_cota = False
 
     # --- comandos -------------------------------------------------------------------------------------------------
 
     def ler(self, *comando):
-        """Lê um recurso em JSON; None se não existir. Falha de permissão não é confundida com ausência."""
+        """Lê um recurso em JSON; None só quando o Google responde que ele não existe."""
         codigo, saida, erro = self.rodar(list(comando))
         if codigo:
-            if AUSENTE.search(erro + saida):
+            texto = erro + saida
+            if API_DESLIGADA.search(texto):
+                raise ApiDesligada
+            recusado = ACESSO_RECUSADO.search(texto)
+            if AUSENTE.search(texto) and not recusado:
                 return None
-            raise Parar(f"leitura recusada: {' '.join(comando[:5])}\n{(erro or saida).strip()[:600]}")
+            motivo = "acesso recusado" if recusado else "leitura falhou"
+            raise Parar(f"{motivo}: {' '.join(comando[:5])}\n{(erro or saida).strip()[:600]}")
         inicio = re.search(r"[\[{]", saida)
         return json.loads(saida[inicio.start():]) if inicio else None
 
@@ -171,7 +187,8 @@ class Nuvem:
 
     def itens(self):
         itens = {
-            "faturamento": self.c_faturamento, "acesso ao projeto": self.c_projeto, "orçamento": self.c_orcamento,
+            "faturamento": self.c_faturamento, "acesso ao projeto": self.c_projeto,
+            "permissões herdadas": self.c_herdadas, "orçamento": self.c_orcamento,
             "cota diária": self.c_cota, "armazenamento": self.c_balde, "acesso ao armazenamento": self.c_acesso_balde,
             "conta de serviço": self.c_conta, "acesso do GitHub": self.c_provedor,
             "vínculo com o GitHub": self.c_vinculo, "papel restrito": self.c_papel,
@@ -181,11 +198,13 @@ class Nuvem:
         return itens
 
     def conferir(self):
-        """Devolve {recurso: "ok" | "ausente" | lista de divergências}, sem alterar nada."""
-        self.avisos = []
+        """Devolve {recurso: "ok" | "ausente" | "API desligada" | Ressalva | lista de divergências}, sem alterar nada."""
         estado = {}
         for nome, funcao in self.itens().items():
-            r = funcao()
+            try:
+                r = funcao()
+            except ApiDesligada:
+                r = "API desligada"
             estado[nome] = "ausente" if r is None else (r or "ok")
         return estado
 
@@ -208,15 +227,15 @@ class Nuvem:
         nome = (self.gcloud("billing", "projects", "describe", self.projeto) or {}).get("billingAccountName", "")
         return self.comparar([("conta", nome, f"billingAccounts/{self.faturamento}")]) if nome else None
 
-    def c_projeto(self):
+    def c_herdadas(self):
         try:
-            for nivel in self.gcloud("projects", "get-ancestors-iam-policy", self.projeto) or []:
-                if nivel.get("type") != "project":
-                    herdado = self.acesso(nivel.get("policy"), set())
-                    if herdado:
-                        return [f"herdado de {nivel.get('type')}: {h}" for h in herdado]
+            niveis = self.gcloud("projects", "get-ancestors-iam-policy", self.projeto) or []
         except Parar:
-            self.avisos.append("não foi possível ler permissões herdadas da organização")
+            return Ressalva("não conferidas: esta conta não pode lê-las; os acessos efetivos só foram vistos em parte")
+        return [f"herdado de {n.get('type')}: {h}" for n in niveis if n.get("type") != "project"
+                for h in self.acesso(n.get("policy"), set())]
+
+    def c_projeto(self):
         return self.acesso(self.gcloud("projects", "get-iam-policy", self.projeto),
                            {("roles/bigquery.jobUser", self.sa)})
 
@@ -265,8 +284,8 @@ class Nuvem:
         if p is None:
             if not self.sem_cota:
                 return None
-            self.avisos.append("cota diária não aplicada; vale o limite de 1 GB por consulta do workflow")
-            return []
+            return Ressalva("NÃO APLICADA: não há limite diário de consultas; resta só o limite de 1 GB por consulta "
+                            "do workflow")
         return self.comparar([
             ("cota", p.get("quotaId"), COTA_ID), ("serviço", p.get("service"), "bigquery.googleapis.com"),
             ("limite", str(p.get("quotaConfig", {}).get("preferredValue")), str(self.valor_cota())),
@@ -392,8 +411,23 @@ class Nuvem:
 
     def completar(self, estado):
         """Cria só o que está ausente, com os controles de gasto antes de qualquer recurso que gere custo."""
-        falta = {nome for nome, r in estado.items() if r == "ausente"}
         p = f"--project={self.projeto}"
+        if estado["faturamento"] == "ausente":
+            self.dizer("- faturamento")
+            self.mudar("gcloud", "billing", "projects", "link", self.projeto, f"--billing-account={self.faturamento}")
+        self.dizer("- APIs")
+        self.mudar("gcloud", "services", "enable", p, *APIS)
+        # Com as APIs ligadas, o que antes era desconhecido passa a ser conferido antes de qualquer criação.
+        for n in range(10):
+            estado = self.conferir()
+            if "API desligada" not in estado.values():
+                break
+            self.dizer("  aguardando as APIs")
+            self.dormir(20)
+        else:
+            raise Parar("as APIs ainda não responderam. Rode de novo em alguns minutos.")
+        exigir_compativel(estado, self.dizer)
+        falta = {nome for nome, r in estado.items() if r == "ausente"}
 
         def etapa(nome, *comandos):
             if nome in falta:
@@ -401,10 +435,6 @@ class Nuvem:
                 for comando in comandos:
                     self.mudar(*comando)
 
-        etapa("faturamento", ["gcloud", "billing", "projects", "link", self.projeto,
-                              f"--billing-account={self.faturamento}"])
-        self.dizer("- APIs")
-        self.mudar("gcloud", "services", "enable", p, *APIS)
         etapa("orçamento", [
             "gcloud", "billing", "budgets", "create", f"--billing-account={self.faturamento}",
             f"--billing-project={self.projeto}", f"--display-name={self.projeto}",
@@ -472,11 +502,30 @@ class Nuvem:
 def relatar(estado, dizer):
     for nome, r in estado.items():
         if isinstance(r, list):
-            dizer(f"  DIVERGENTE  {nome}")
+            dizer(f"  DIVERGENTE     {nome}")
             for x in r:
-                dizer(f"              {x}")
+                dizer(f"                 {x}")
+        elif isinstance(r, Ressalva):
+            dizer(f"  RESSALVA       {nome}: {r}")
         else:
-            dizer(f"  {r:<10}  {nome}")
+            dizer(f"  {r:<13}  {nome}")
+
+
+def exigir_compativel(estado, dizer):
+    if any(isinstance(r, list) for r in estado.values()):
+        relatar(estado, dizer)
+        raise Parar("há recurso existente diferente do esperado. Nenhum recurso foi criado ou alterado além das APIs.")
+
+
+def concluido(estado):
+    return all(r == "ok" or isinstance(r, Ressalva) for r in estado.values())
+
+
+def situacao_cota(estado):
+    r = (estado or {}).get("cota diária", "ausente")
+    if r == "ok":
+        return f"APLICADA: {COTA_GIB} GiB de consultas por dia no projeto (limite aproximado)"
+    return f"AINDA NÃO APLICADA: será pedida ao Google agora ({COTA_GIB} GiB por dia, limite aproximado)"
 
 
 def principal(nuvem, somente_conferir=False, perguntar=input):
@@ -486,10 +535,9 @@ def principal(nuvem, somente_conferir=False, perguntar=input):
     estado = None
     if nuvem.existe_projeto():
         estado = nuvem.conferir()
+        exigir_compativel(estado, dizer)
         relatar(estado, dizer)
-        if any(isinstance(r, list) for r in estado.values()):
-            raise Parar("há recurso existente diferente do esperado. Nada foi alterado.")
-    completo = estado is not None and all(r == "ok" for r in estado.values())
+    completo = estado is not None and concluido(estado)
     dizer(f"""
 Conta Google:   {nuvem.usuario}
 Faturamento:    {nuvem.nome_faturamento} (final {nuvem.faturamento[-4:]}, {nuvem.moeda})
@@ -498,7 +546,8 @@ Região:         {REGIAO}
 Armazenamento:  gs://{nuvem.balde}, privado; arquivos intermediários somem em 30 dias
 Tabelas:        {DEFINITIVO} (definitivas) e {TEMPORARIO} (somem em 1 dia)
 Orçamento:      {nuvem.orcamento} {nuvem.moeda} por mês, sem descontar créditos (avisa, não bloqueia)
-Cota:           {COTA_GIB} GiB de consultas por dia no projeto (limite aproximado)
+Cota diária:    {situacao_cota(estado)}
+Conta de carga: lê e insere nas tabelas definitivas; não as apaga, mas pode alterar linhas
 GitHub:         só o workflow sprint1-carga.yml, na main, sem chave
 """)
     if somente_conferir:
@@ -516,16 +565,19 @@ GitHub:         só o workflow sprint1-carga.yml, na main, sem chave
         dizer("\nConferindo o resultado...")
         for tentativa in range(6):
             estado = nuvem.conferir()
-            if all(r == "ok" for r in estado.values()):
+            if concluido(estado):
                 break
             if tentativa < 5:
                 nuvem.dormir(20)
         relatar(estado, dizer)
-        if any(r != "ok" for r in estado.values()):
+        if not concluido(estado):
             raise Parar("a conferência final encontrou diferenças. Copie esta tela e envie.")
-    for aviso in nuvem.avisos:
-        dizer(f"Aviso: {aviso}")
-    dizer(f"\nPRONTO. Copie as duas linhas abaixo (não são segredo):\nPROJETO={nuvem.projeto}\nNUMERO={nuvem.numero}")
+    ressalvas = [f"- {n}: {r}" for n, r in estado.items() if isinstance(r, Ressalva)]
+    if ressalvas:
+        dizer("\nPRONTO, COM CONFERÊNCIA PARCIAL:\n" + "\n".join(ressalvas))
+    else:
+        dizer("\nPRONTO. Todos os itens foram conferidos, inclusive a cota diária.")
+    dizer(f"Copie as duas linhas abaixo (não são segredo):\nPROJETO={nuvem.projeto}\nNUMERO={nuvem.numero}")
     return True
 
 
