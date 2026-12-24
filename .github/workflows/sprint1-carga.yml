@@ -1,8 +1,8 @@
 name: Pipeline sprint 1 (carga da base aberta)
 
-# Baixa a base BioDCASE 2026, confere, cataloga e envia ao Google Cloud: pacote no armazenamento privado, tabelas no BigQuery.
-# Não aplica detector. Pode ser repetida: o que já foi carregado não é duplicado nem sobrescrito.
-# Dados: DOI 10.5281/zenodo.18832958, CC BY 4.0. Preparação da nuvem: pipeline/configurar_gcp.sh
+# Leva a base BioDCASE 2026 ao Google Cloud: pacote no armazenamento privado, tabelas no BigQuery. Não aplica detector.
+# Antes de baixar, consulta o banco: se a carga já existe e confere por inteiro, termina sem baixar nem gravar nada.
+# Dados: DOI 10.5281/zenodo.18832958, CC BY 4.0. Preparação da nuvem: pipeline/configurar_gcp.py
 #
 # O nome deste arquivo faz parte da regra de acesso no Google Cloud: renomeá-lo bloqueia a carga.
 on:
@@ -24,23 +24,20 @@ jobs:
       id-token: write # credencial temporária do Google; não há chave guardada
     env:
       PROJETO: hmal-dados-piloto
-      NUMERO: "" # preencher com o número mostrado no fim do configurar_gcp.sh
+      NUMERO: "" # preencher com o número mostrado no fim do configurar_gcp.py
       REGIAO: us-central1
-      DATASET: hmal_cc_by
       WORKDIR: /tmp/hmal-sprint1
-      DATA_URL: https://zenodo.org/records/18832958/files/2026_BioDCASE_development_set.zip?download=1
+      CRED: /tmp/hmal-sprint1-credencial.json
+      PACOTE: biodcase-2026-task2-v2
       DATA_MD5: 1105fa1f707fe9f270ccc3ad05ddb7d0
       DATA_SHA256: 8d12a38d18488c4611605a6434307445d4f0123e4d3e87676dad8a05378fd57d
       N_GRAVACOES: "6591"
       N_ANOTACOES: "76195"
-      LIMITE_CONSULTA: "1000000000" # 1 GB por consulta; acima disso o BigQuery recusa
       CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
       CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED: "False" # mantém o MD5 e dispensa permissão de apagar
     steps:
       - name: Conferir configuração
-        shell: bash
         run: |
-          set -euo pipefail
           if [ -z "$NUMERO" ]; then
             echo "::error::NUMERO do projeto não preenchido"
             exit 1
@@ -50,54 +47,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-
-      - name: Baixar e conferir
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          rm -rf "$WORKDIR"
-          mkdir "$WORKDIR"
-          livre=$(df --output=avail -B1 /tmp | tail -1)
-          if [ "$livre" -lt 8000000000 ]; then
-            echo "::error::Espaço em disco insuficiente: $livre bytes livres"
-            exit 1
-          fi
-          arquivo="$WORKDIR/base.zip"
-          completo=nao
-          for tentativa in 1 2 3 4 5 6 7 8; do
-            rc=0
-            http=$(curl --silent --fail --location --proto '=https' --proto-redir '=https' --max-redirs 5 \
-              --connect-timeout 30 --max-time 1200 --speed-limit 50000 --speed-time 60 \
-              --max-filesize 7000000000 --continue-at - \
-              --output "$arquivo" --write-out '%{http_code}' "$DATA_URL" 2>/dev/null) || rc=$?
-            echo "Tentativa $tentativa: HTTP ${http:-000}, curl $rc"
-            if [ "$rc" -eq 0 ]; then
-              completo=sim
-              break
-            fi
-            if [ "$rc" -eq 22 ] && [ "${http:0:1}" = "4" ] && [ "$http" != "429" ]; then
-              break
-            fi
-            sleep 20
-          done
-          if [ "$completo" != "sim" ]; then
-            echo "::error::Download incompleto"
-            exit 1
-          fi
-          echo "$DATA_MD5  $arquivo" | md5sum --check --status || { echo "::error::MD5 diferente do publicado"; exit 1; }
-          echo "$DATA_SHA256  $arquivo" | sha256sum --check --status || { echo "::error::SHA-256 diferente do congelado"; exit 1; }
-          echo "Base íntegra"
-
-      - name: Catalogar
-        shell: bash
-        run: |
-          set -euo pipefail
-          destino="gs://$PROJETO-cc-by/pacotes/biodcase-2026-task2-v2/2026_BioDCASE_development_set.zip"
-          echo "DESTINO=$destino" >> "$GITHUB_ENV"
-          python3 pipeline/catalogar.py "$WORKDIR/base.zip" "$WORKDIR/catalogo" --gcs-uri "$destino" \
-            --commit "$GITHUB_SHA" --sha256 "$DATA_SHA256" \
-            --esperado-gravacoes "$N_GRAVACOES" --esperado-anotacoes "$N_ANOTACOES"
 
       - name: Entrar no Google Cloud, sem chave
         shell: bash
@@ -109,67 +58,81 @@ jobs:
             --service-account="hmal-carga@$PROJETO.iam.gserviceaccount.com" \
             --credential-source-url="$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://iam.googleapis.com/$provedor" \
             --credential-source-headers="Authorization=Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            --credential-source-type=json --credential-source-field-name=value \
-            --output-file="$WORKDIR/credencial.json" >/dev/null
-          gcloud auth login --cred-file="$WORKDIR/credencial.json" --quiet >/dev/null
+            --credential-source-type=json --credential-source-field-name=value --output-file="$CRED" >/dev/null 2>&1
+          gcloud auth login --cred-file="$CRED" --quiet >/dev/null
           gcloud config set project "$PROJETO" >/dev/null 2>&1
 
-      - name: Enviar pacote e catálogo
+      - name: Estado atual do banco
+        id: estado
         shell: bash
         run: |
           set -euo pipefail
-          gcloud storage cp --no-clobber --custom-metadata="sha256=$DATA_SHA256" "$WORKDIR/base.zip" "$DESTINO" >/dev/null
-          recebido=$(gcloud storage objects describe "$DESTINO" --format='value(md5_hash)')
+          estado=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
+          echo "Estado: $estado"
+          echo "valor=$estado" >> "$GITHUB_OUTPUT"
+          case "$estado" in
+            completo) echo "::notice::A carga já existe e confere por inteiro. Nada a fazer." ;;
+            vazio) ;;
+            *) echo "::error::O banco tem uma carga que não confere. Nada foi alterado; é preciso analisar."; exit 1 ;;
+          esac
+
+      - name: Baixar e conferir
+        if: steps.estado.outputs.valor == 'vazio'
+        run: pipeline/baixar_base.sh "$WORKDIR"
+
+      - name: Catalogar e validar
+        if: steps.estado.outputs.valor == 'vazio'
+        shell: bash
+        run: |
+          set -euo pipefail
+          balde="gs://$PROJETO-cc-by"
+          python3 pipeline/catalogar.py "$WORKDIR/base.zip" "$WORKDIR/zenodo.json" "$WORKDIR/catalogo" \
+            --gcs-uri "$balde/pacotes/$PACOTE/base.zip" --evidencia-uri "$balde/evidencias/$PACOTE/zenodo.json" \
+            --commit "$GITHUB_SHA" --sha256 "$DATA_SHA256" --gravacoes "$N_GRAVACOES" --anotacoes "$N_ANOTACOES"
+
+      - name: Enviar pacote, evidências e tabelas intermediárias
+        if: steps.estado.outputs.valor == 'vazio'
+        shell: bash
+        run: |
+          set -euo pipefail
+          balde="gs://$PROJETO-cc-by"
+          pacote="$balde/pacotes/$PACOTE/base.zip"
+          gcloud storage cp --no-clobber --custom-metadata="sha256=$DATA_SHA256" "$WORKDIR/base.zip" "$pacote" >/dev/null
+          recebido=$(gcloud storage objects describe "$pacote" --format='value(md5_hash)')
           esperado=$(python3 -c 'import base64, sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "$DATA_MD5")
           if [ "$recebido" != "$esperado" ]; then
             echo "::error::A cópia no armazenamento difere do original"
             exit 1
           fi
-          echo "CATALOGO=gs://$PROJETO-cc-by/catalogo/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
-          gcloud storage cp "$WORKDIR"/catalogo/* "gs://$PROJETO-cc-by/catalogo/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" >/dev/null
-          echo "Pacote e catálogo no armazenamento privado, cópia conferida"
+          gcloud storage cp --no-clobber "$WORKDIR"/catalogo/evidencias/* "$balde/evidencias/$PACOTE/" >/dev/null
+          # Esta pasta some sozinha em 30 dias; as evidências acima ficam.
+          gcloud storage cp "$WORKDIR"/catalogo/tabelas/* "$balde/intermediario/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" >/dev/null
+          echo "Envio conferido"
 
-      - name: Carregar tabelas
+      - name: Carregar tabelas, tudo ou nada
+        if: steps.estado.outputs.valor == 'vazio'
         shell: bash
         run: |
           set -euo pipefail
-          consulta() {
-            bq --headless --project_id="$PROJETO" --location="$REGIAO" query --use_legacy_sql=false \
-              --maximum_bytes_billed="$LIMITE_CONSULTA" --format=csv "$1"
-          }
-          tabelas="fontes gravacoes anotacoes splits pacotes"
-          existe="SELECT 1 FROM \`$DATASET.pacotes\` WHERE pacote_id = 'biodcase-2026-task2-v2'"
-          insercoes="" limpeza=""
-          for t in $tabelas; do
-            bq --headless --project_id="$PROJETO" show --schema --format=prettyjson "$DATASET.$t" > "$WORKDIR/$t.json"
+          origem="gs://$PROJETO-cc-by/intermediario/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for t in fontes pacotes gravacoes anotacoes splits; do
+            bq --headless --project_id="$PROJETO" --format=prettyjson show --schema "hmal_cc_by.$t" > "$WORKDIR/$t.json"
             bq --headless --project_id="$PROJETO" --location="$REGIAO" load --replace \
-              --source_format=NEWLINE_DELIMITED_JSON "$DATASET.carga_$t" "$CATALOGO/$t.ndjson" "$WORKDIR/$t.json" >/dev/null
-            insercoes+="INSERT INTO \`$DATASET.$t\` SELECT * FROM \`$DATASET.carga_$t\` WHERE NOT EXISTS ($existe);"$'\n'
-            limpeza+="DROP TABLE IF EXISTS \`$DATASET.carga_$t\`;"$'\n'
+              --source_format=NEWLINE_DELIMITED_JSON "hmal_tmp.$t" "$origem/$t.ndjson" "$WORKDIR/$t.json" >/dev/null
           done
-          # Tudo ou nada: ou as cinco tabelas recebem o pacote, ou nenhuma recebe. "pacotes" fica por último.
-          consulta "BEGIN TRANSACTION;"$'\n'"${insercoes}COMMIT TRANSACTION;" >/dev/null
-          consulta "$limpeza" >/dev/null
-
-          resultado=$(consulta "SELECT
-            (SELECT COUNT(*) FROM \`$DATASET.pacotes\` WHERE pacote_id = 'biodcase-2026-task2-v2'),
-            (SELECT COUNT(*) FROM \`$DATASET.gravacoes\` WHERE pacote_id = 'biodcase-2026-task2-v2'),
-            (SELECT COUNT(*) FROM \`$DATASET.anotacoes\` a JOIN \`$DATASET.gravacoes\` g USING (gravacao_id)
-              WHERE g.pacote_id = 'biodcase-2026-task2-v2'),
-            (SELECT COUNT(*) FROM \`$DATASET.splits\` s JOIN \`$DATASET.gravacoes\` g USING (gravacao_id)
-              WHERE s.versao_split = 'biodcase-2026-v2-original')" | tail -1)
-          echo "pacotes, gravações, anotações, splits: $resultado"
-          if [ "$resultado" != "1,$N_GRAVACOES,$N_ANOTACOES,$N_GRAVACOES" ]; then
-            echo "::error::As contagens no BigQuery não batem com a origem"
+          pipeline/consultar.sh pipeline/carga.sql >/dev/null
+          estado=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
+          if [ "$estado" != "completo" ]; then
+            echo "::error::A conferência final não passou: $estado"
             exit 1
           fi
-          echo "Carga conferida"
+          echo "Carga concluída e conferida: $N_GRAVACOES gravações e $N_ANOTACOES anotações"
 
-      - name: Apagar arquivos temporários
+      - name: Apagar credencial e arquivos temporários
         if: always()
         shell: bash
         run: |
           gcloud auth revoke --all >/dev/null 2>&1 || true
-          rm -rf "$WORKDIR"
-          test ! -e "$WORKDIR"
+          rm -rf "$WORKDIR" "$CRED"
+          test ! -e "$WORKDIR" && test ! -e "$CRED"
           echo "Arquivos temporários apagados"
