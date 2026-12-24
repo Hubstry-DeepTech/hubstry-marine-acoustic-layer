@@ -1,0 +1,147 @@
+name: Pipeline sprint 1 (carga da base aberta)
+
+# Leva a base BioDCASE 2026 ao Google Cloud: pacote no armazenamento privado, tabelas no BigQuery. Não aplica detector.
+# Antes de baixar, confere as tabelas (estado.sql) e os arquivos guardados (acervo.sh). Se os dois estiverem completos,
+# termina sem baixar nem gravar. Se só os arquivos faltarem, repõe os arquivos sem tocar nas tabelas.
+#
+# O "tudo ou nada" vale para as tabelas do BigQuery. O envio ao Cloud Storage não faz parte da transação: uma tentativa
+# interrompida pode deixar arquivos lá, que a próxima execução confere e reaproveita.
+#
+# Dados: DOI 10.5281/zenodo.18832958, CC BY 4.0. Preparação da nuvem: pipeline/configurar_gcp.py
+#
+# O nome deste arquivo faz parte da regra de acesso no Google Cloud: renomeá-lo bloqueia a carga.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sprint1-carga
+  cancel-in-progress: false
+
+jobs:
+  carga:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write # credencial temporária do Google; não há chave guardada
+    env:
+      PROJETO: hmal-dados-piloto
+      NUMERO: "" # preencher com o número mostrado no fim do configurar_gcp.py
+      REGIAO: us-central1
+      WORKDIR: /tmp/hmal-sprint1
+      CRED: /tmp/hmal-sprint1-credencial.json
+      PACOTE: biodcase-2026-task2-v2
+      DATA_MD5: 1105fa1f707fe9f270ccc3ad05ddb7d0
+      DATA_SHA256: 8d12a38d18488c4611605a6434307445d4f0123e4d3e87676dad8a05378fd57d
+      MANIFESTO_SHA256: 43e625d8d3f765215e4142039bc51d790722765abdc3c3ceeea5094571309e70
+      N_GRAVACOES: "6591"
+      N_ANOTACOES: "76195"
+      CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
+      CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED: "False" # mantém o MD5 e dispensa permissão de apagar
+    steps:
+      - name: Conferir configuração
+        run: |
+          if [ -z "$NUMERO" ]; then
+            echo "::error::NUMERO do projeto não preenchido"
+            exit 1
+          fi
+          command -v gcloud bq >/dev/null
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Entrar no Google Cloud, sem chave
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          provedor="projects/$NUMERO/locations/global/workloadIdentityPools/github-hmal/providers/github"
+          gcloud iam workload-identity-pools create-cred-config "$provedor" \
+            --service-account="hmal-carga@$PROJETO.iam.gserviceaccount.com" \
+            --credential-source-url="$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://iam.googleapis.com/$provedor" \
+            --credential-source-headers="Authorization=Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --credential-source-type=json --credential-source-field-name=value --output-file="$CRED" >/dev/null 2>&1
+          gcloud auth login --cred-file="$CRED" --quiet >/dev/null
+          gcloud config set project "$PROJETO" >/dev/null 2>&1
+
+      - name: Estado atual das tabelas e dos arquivos
+        id: estado
+        shell: bash
+        run: |
+          set -euo pipefail
+          tabelas=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
+          arquivos=$(pipeline/acervo.sh)
+          echo "Tabelas: $tabelas. Arquivos: $arquivos."
+          case "$tabelas" in
+            vazio | completo) ;;
+            *) echo "::error::As tabelas têm uma carga que não confere. Nada foi alterado; é preciso analisar."; exit 1 ;;
+          esac
+          preparar=sim
+          if [ "$tabelas" = completo ] && [ "$arquivos" = completo ]; then
+            preparar=nao
+            echo "::notice::Tabelas, pacote (MD5) e evidências conferidos. Nada a fazer."
+          fi
+          { echo "tabelas=$tabelas"; echo "preparar=$preparar"; } >> "$GITHUB_OUTPUT"
+
+      - name: Baixar e conferir
+        if: steps.estado.outputs.preparar == 'sim'
+        run: pipeline/baixar_base.sh "$WORKDIR"
+
+      - name: Catalogar e validar
+        if: steps.estado.outputs.preparar == 'sim'
+        shell: bash
+        run: |
+          set -euo pipefail
+          balde="gs://$PROJETO-cc-by"
+          python3 pipeline/catalogar.py "$WORKDIR/base.zip" "$WORKDIR/zenodo.json" "$WORKDIR/catalogo" \
+            --gcs-uri "$balde/pacotes/$PACOTE/base.zip" --evidencia-uri "$balde/evidencias/$PACOTE/zenodo.json" \
+            --commit "$GITHUB_SHA" --sha256 "$DATA_SHA256" --manifesto "$MANIFESTO_SHA256" --gravacoes "$N_GRAVACOES" --anotacoes "$N_ANOTACOES"
+
+      - name: Enviar pacote, evidências e tabelas intermediárias
+        if: steps.estado.outputs.preparar == 'sim'
+        shell: bash
+        run: |
+          set -euo pipefail
+          balde="gs://$PROJETO-cc-by"
+          pacote="$balde/pacotes/$PACOTE/base.zip"
+          gcloud storage cp --no-clobber --custom-metadata="sha256=$DATA_SHA256" "$WORKDIR/base.zip" "$pacote" >/dev/null
+          gcloud storage cp --no-clobber "$WORKDIR"/catalogo/evidencias/* "$balde/evidencias/$PACOTE/" >/dev/null
+          if [ "$(pipeline/acervo.sh)" != completo ]; then
+            echo "::error::O envio não foi confirmado no armazenamento"
+            exit 1
+          fi
+          # Esta pasta some sozinha em 30 dias; as evidências acima ficam.
+          gcloud storage cp "$WORKDIR"/catalogo/tabelas/* "$balde/intermediario/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" >/dev/null
+          echo "Envio conferido"
+
+      - name: Carregar tabelas, tudo ou nada
+        if: steps.estado.outputs.tabelas == 'vazio'
+        shell: bash
+        run: |
+          set -euo pipefail
+          origem="gs://$PROJETO-cc-by/intermediario/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for t in fontes pacotes gravacoes anotacoes splits; do
+            bq --headless --project_id="$PROJETO" --format=prettyjson show --schema "hmal_cc_by.$t" > "$WORKDIR/$t.json"
+            bq --headless --project_id="$PROJETO" --location="$REGIAO" load --replace \
+              --source_format=NEWLINE_DELIMITED_JSON "hmal_tmp.$t" "$origem/$t.ndjson" "$WORKDIR/$t.json" >/dev/null
+          done
+          pipeline/consultar.sh pipeline/carga.sql >/dev/null
+          estado=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
+          if [ "$estado" != "completo" ]; then
+            echo "::error::A conferência final não passou: $estado"
+            exit 1
+          fi
+          echo "Carga concluída e conferida: $N_GRAVACOES gravações e $N_ANOTACOES anotações"
+
+      - name: Apagar credencial e arquivos temporários
+        if: always()
+        shell: bash
+        run: |
+          gcloud auth revoke --all >/dev/null 2>&1 || true
+          rm -rf "$WORKDIR" "$CRED"
+          test ! -e "$WORKDIR" && test ! -e "$CRED"
+          echo "Arquivos temporários apagados"

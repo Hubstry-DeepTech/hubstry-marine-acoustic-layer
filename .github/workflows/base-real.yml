@@ -1,0 +1,61 @@
+name: Catálogo com a base real (sem nuvem)
+
+# Prova, antes de qualquer envio, que a base BioDCASE 2026 inteira passa nas regras do catalogador e que as consultas de
+# carga funcionam com ela em um banco local. Sem credencial, segredo, artefato ou cache; tudo é apagado no fim.
+on:
+  pull_request:
+    paths:
+      - pipeline/baixar_base.sh
+      - pipeline/catalogar.py
+      - pipeline/*.sql
+      - pipeline/montar_sql.py
+      - tests/ensaio_sql.py
+      - .github/workflows/base-real.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  base-real:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    env:
+      WORKDIR: /tmp/hmal-base-real
+      N_GRAVACOES: "6591"
+      N_ANOTACOES: "76195"
+      DATA_MD5: 1105fa1f707fe9f270ccc3ad05ddb7d0
+      MANIFESTO_SHA256: 43e625d8d3f765215e4142039bc51d790722765abdc3c3ceeea5094571309e70
+      DATA_SHA256: 8d12a38d18488c4611605a6434307445d4f0123e4d3e87676dad8a05378fd57d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Testes do catalogador e das consultas
+        run: |
+          pip install --quiet duckdb==2.0.1 pytest
+          pytest -q tests/test_catalogar.py
+      - name: Baixar e conferir
+        run: pipeline/baixar_base.sh "$WORKDIR"
+      - name: Catalogar
+        run: |
+          python pipeline/catalogar.py "$WORKDIR/base.zip" "$WORKDIR/zenodo.json" "$WORKDIR/catalogo" \
+            --sha256 "$DATA_SHA256" --manifesto "$MANIFESTO_SHA256" --gravacoes "$N_GRAVACOES" --anotacoes "$N_ANOTACOES"
+          du -sh "$WORKDIR/catalogo/tabelas" | cut -f1
+      - name: Ensaiar as consultas
+        run: |
+          grep -c '"ressalva": "' "$WORKDIR/catalogo/tabelas/anotacoes.ndjson"
+          python tests/ensaio_sql.py "$WORKDIR/catalogo/tabelas" "$N_GRAVACOES" "$N_ANOTACOES" \
+            "$DATA_SHA256" "$DATA_MD5" "$MANIFESTO_SHA256"
+      - name: Apagar arquivos temporários
+        if: always()
+        run: |
+          rm -rf "$WORKDIR"
+          test ! -e "$WORKDIR"
