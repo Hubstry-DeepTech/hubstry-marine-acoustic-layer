@@ -1,7 +1,7 @@
 # Pré-registro de H3: conferência automática de detecções de baleia-azul e baleia-fin
 
 **ID do protocolo:** `HMAL-PREREG-2026-001-H3`
-**Versão:** `1.4.0-draft`, revisão R1 (emenda de 24/12/2026 ao pré-registro `lab/PREREGISTRATION.md`, v1.3.2-draft)
+**Versão:** `1.4.0-draft`, revisão R2 (emenda de 24/12/2026 ao pré-registro `lab/PREREGISTRATION.md`, v1.3.2-draft)
 **Status:** PROPOSTA — não congelada. Nenhuma execução está autorizada por este documento.
 **Autor e responsável pelas decisões:** Guilherme Gonçalves Machado (Hubstry Deep Tech)
 **Semente:** `MASTER_SEED = 20261106`
@@ -81,7 +81,14 @@ As duas anotações a menos estão só em elephantisland2013, no ajuste; o teste
 
 1. **Tudo o que se escolhe, escolhe-se no ajuste:** faixas, limiares, médias, desvios, coeficientes e pontos de corte.
 2. **Validação interna por sítio-ano:** no ajuste, cada sítio-ano é previsto por um procedimento que não o viu. **Tudo** é refeito sem ele: faixas, limites de duração, limiar do detector, padronização e coeficientes. Nunca se divide por janela, evento ou gravação.
-3. **Teste aberto uma única vez**, após o congelamento (Seção 10). Antes disso, o código não pode ler áudio nem anotação de teste; o programa recusa esses caminhos sem o identificador do congelamento.
+3. **Teste aberto uma única vez**, após o congelamento (Seção 10). O acesso ao material de teste tem duas fases, em programas separados:
+
+   | Fase | Pode ler do teste | Pode produzir | Proibido |
+   |---|---|---|---|
+   | **Pré-validação** (antes do congelamento) | Lista de arquivos, bytes para hash, cabeçalho, nome e horário das gravações; tabela de anotações | Hashes, contagens por sítio-ano, classe e anotador, limites de horário, repetições e falhas de formato | Decodificar amostras de áudio, calcular espectro, rodar detector, cruzar anotação com detecção, calcular duração, faixa ou qualquer valor que alimente o método |
+   | **Avaliação** (após o congelamento) | Tudo | Resultados das Seções 6 a 9 | Alterar qualquer escolha |
+
+   A pré-validação grava um registro com arquivos lidos, campos usados, saídas, commit e data. O detector e os modelos recusam caminhos de teste sem o identificador do congelamento. Qualquer saída fora da coluna "Pode produzir" aciona `STOP_LEAKAGE`.
 4. **Atributos calculados só do áudio da detecção.** Classe, limites da anotação, sítio e ano nunca entram no modelo.
 5. **Áudio repetido:** nenhuma gravação com hash idêntico aparece nas duas partes (conferido na execução 51591797524).
 6. **Limite declarado:** Casey e Kerguelen aparecem nas duas partes, em anos diferentes. O teste mede outro ano, não um local novo. A análise de sensibilidade S1 (Seção 9) retira casey2014 e kerguelen2005 do ajuste.
@@ -93,10 +100,10 @@ As duas anotações a menos estão só em elephantisland2013, no ajuste; o teste
 | Mesmo sítio-ano nas duas partes | Não ocorre |
 | Gravação idêntica nas duas partes | Não ocorre (comparação de hash) |
 | Mesmo local em anos diferentes | **Ocorre** em Casey e Kerguelen; tratado em S1 |
-| Trechos sobrepostos no tempo, no mesmo local, com arquivos diferentes | **Não verificado.** Os anos nominais diferem; a conferência por horário é obrigatória no congelamento, e qualquer sobreposição aciona `STOP_LEAKAGE` |
+| Trechos sobrepostos no tempo, no mesmo local, com arquivos diferentes | **Não verificado.** Os anos nominais diferem; a conferência por horário é obrigatória na pré-validação, e qualquer sobreposição aciona `STOP_LEAKAGE` |
 | Escolhas feitas com o teste | Não houve; nenhum detector existe |
 | Conhecimento prévio de resultados de terceiros | Existe e está declarado na Seção 2 |
-| Mesmo anotador nas duas partes | Não verificado; a coluna de anotador será contada no congelamento e relatada |
+| Mesmo anotador nas duas partes | Não verificado. Não é vazamento por si só, mas possível viés comum; será contado na pré-validação e relatado |
 
 O conjunto de avaliação do desafio BioDCASE não será usado nem consultado; fica reservado para uma eventual confirmação, sob novo registro.
 
@@ -113,7 +120,7 @@ O conjunto de avaliação do desafio BioDCASE não será usado nem consultado; f
 
 **Ficam, com sinalização:** anotações com frequência máxima acima de 125 Hz (seis conhecidas; o valor é limitado a 125 Hz só no cálculo de faixas) e gravações com possível saturação, isto é, 0,1% ou mais das amostras iguais ao valor absoluto máximo.
 
-Se as exclusões passarem de 1% das gravações de qualquer sítio-ano, a execução para (Seção 7). Nenhuma exclusão pode ser criada depois da abertura do teste.
+Se as exclusões passarem de 1% das gravações de qualquer sítio-ano, a execução para (Seção 7). Nas gravações de teste, valor não finito, sinal constante e saturação só podem ser verificados na avaliação; isso é feito primeiro, antes de qualquer detecção ou métrica, com a mesma regra de parada. Nenhuma exclusão pode ser criada depois da abertura do teste.
 
 ### 5.2 Detector
 
@@ -130,11 +137,20 @@ Um detector de energia por grupo de classes, deliberadamente simples:
 
 Detecção e anotação do mesmo grupo formam par quando a sobreposição temporal (IoU, interseção sobre união) é de pelo menos 0,3, um para um, por IoU decrescente; empate pelo início mais cedo. Detecção sem par é **falso positivo (FP)**; anotação sem par é perda.
 
-"Falso positivo" significa *não anotado pelo especialista*. Cada sítio-ano teve um único anotador, e uma parte dos FP pode ser chamado real não marcado. Não haverá revisão manual para reclassificá-los.
+"Falso positivo" significa *não anotado pelo especialista*. Cada sítio-ano teve um único anotador, e uma parte dos FP pode ser chamado real não marcado. Não haverá revisão manual para reclassificá-los. O experimento mede, portanto, **concordância com as anotações**, e não erro biológico confirmado.
 
 ### 5.4 Conferência: três modelos
 
-Para cada detecção, no trecho ampliado em 0,5 s de cada lado (mínimo de 4 s), localizam-se os dois maiores picos espectrais entre 10 e 120 Hz, separados por pelo menos 3 Hz e com 3 dB ou mais acima do fundo. A razão `q` é a frequência maior sobre a menor. Trata-se de um descritor de engenharia da detecção, não da razão `q_r` de H1.
+Para cada detecção, no trecho ampliado em 0,5 s de cada lado (mínimo de 4 s, completado simetricamente), estima-se um par de frequências assim:
+
+1. Remove-se a média, aplica-se uma única janela de Hann ao trecho inteiro e calcula-se o periodograma por FFT, com zeros até a potência de dois igual ou superior a oito vezes o número de amostras.
+2. O fundo de cada frequência é a mediana do periodograma a até 5 Hz dela, excluído 1 Hz de cada lado.
+3. São candidatos os máximos locais entre 10 e 120 Hz com 12 dB ou mais acima do fundo. Escolhe-se o maior e, depois, o maior a pelo menos 3 Hz dele. Empate: a menor frequência.
+4. Cada frequência é refinada por parábola nos três pontos, em dB, em torno do máximo.
+
+A versão R1 dizia 3 dB sem definir o estimador. Nesse periodograma, em ruído gaussiano, a chance de um ponto passar de 12 dB sobre a mediana é de cerca de 2 em 100 mil; a 3 dB, seria de cerca de 1 em 4, e quase toda detecção teria um falso segundo pico.
+
+A razão `q` é a frequência maior sobre a menor. Trata-se de um descritor de engenharia da detecção, não da razão `q_r` de H1.
 
 | Modelo | Atributos | Papel |
 |---|---|---|
@@ -165,7 +181,11 @@ Cada modelo é uma regressão logística por grupo, com atributos padronizados n
 
 A conferência só descarta detecções; não cria nem reposiciona. O pareamento com as anotações é feito uma vez, sobre as detecções de referência, e não é refeito.
 
-O valor final de cada medida é a **média simples dos estratos avaliáveis**, para que Kerguelen, com mais anotações, não domine o resultado. Estrato avaliável: pelo menos 50 detecções corretas, 50 FP, 10 dias UTC e 8 semanas distintas. Os valores por estrato são sempre publicados.
+**Conjunto fixo de estratos `S*`.** Um estrato é avaliável se tiver, na amostra original, pelo menos 50 detecções corretas, 50 FP, 10 dias UTC e 8 semanas com gravação. `S*` é determinado **uma única vez**, só por essas contagens e antes de calcular `RFP`, `ΔR` ou AUC. Não é refeito em nenhuma reamostragem.
+
+O valor final de cada medida é a **média simples dos estratos de `S*`**, para que Kerguelen, com mais anotações, não domine o resultado. Os valores por estrato são sempre publicados.
+
+**Cobertura mínima.** Seja `G` o conjunto de grupos mantidos após os controles (um a três). A análise exige: cada grupo de `G` em pelo menos dois sítios-ano; cada um dos três sítios-ano com pelo menos um estrato; e total de pelo menos `máx(3, 2|G|)` estratos. São seis com três grupos, quatro com dois e três com um. A conclusão vale só para os grupos de `G`.
 
 ### 6.2 Hipóteses
 
@@ -174,12 +194,14 @@ O valor final de cada medida é a **média simples dos estratos avaliáveis**, p
 - **Nula (H0a):** `RFP < 20%` **ou** `ΔR > 2` pontos percentuais.
 - **Alternativa (H1a):** `RFP ≥ 20%` **e** `ΔR ≤ 2` pontos percentuais.
 
-**H3b — o método harmônico acrescenta algo?** `Δ1 = AUC(M1) − AUC(M0)`; `Δ2 = AUC(M1) − AUC(M2)`.
+**H3b — o método harmônico acrescenta informação?** Avaliada nos grupos `G_b ⊆ G` aprovados em P2, com `S*` restrito a eles e a mesma regra de cobertura mínima aplicada a `|G_b|`. `Δ1 = AUC(M1) − AUC(M0)`; `Δ2 = AUC(M1) − AUC(M2)`.
 
 - **Nula (H0b):** `Δ1 ≤ 0,01` **ou** `Δ2 ≤ 0`.
 - **Alternativa (H1b):** `Δ1 > 0,01` **e** `Δ2 > 0`.
 
-**Ordem fixa:** H3a primeiro. H3b só recebe decisão se H3a for aprovada; caso contrário, é apenas descrita. Cada hipótese exige que **todas** as suas condições sejam satisfeitas, cada uma pelo limite do intervalo bilateral de 95%, ou seja, 2,5% de um lado. Com essa exigência conjunta e a ordem fixa, não se aplica outra correção para comparações múltiplas.
+A AUC mede a ordenação das detecções. H3b aprovada significa **ganho incremental de discriminação**, e não utilidade operacional de M1 no ponto de corte.
+
+**Ordem fixa:** H3a primeiro. H3b só recebe decisão se H3a for aprovada; caso contrário, é apenas descrita. Cada hipótese exige que **todas** as suas condições sejam satisfeitas, cada uma pelo limite do intervalo bilateral de 95%, ou seja, 2,5% de um lado. Com essa exigência conjunta e a ordem fixa, não se aplica outra correção para **aprovar**, desde que os intervalos tenham cobertura adequada. Não se afirma controle simultâneo dos erros de reprovação.
 
 ### 6.3 Por que esses limiares
 
@@ -193,9 +215,12 @@ Não foi encontrada norma ou publicação que fixe esses valores. São critério
 
 Detecções próximas compartilham animal, ruído e propagação; **não são observações independentes**. Quadros, detecções e gravações nunca contam como tamanho amostral.
 
-- **Unidade de reamostragem:** blocos inteiros de tempo dentro de cada sítio-ano. O mesmo sorteio de blocos vale para todos os grupos e modelos, o que preserva o pareamento.
-- **Dois tamanhos de bloco:** dia UTC e semana ISO, porque coros de baleias podem durar vários dias. A decisão usa, para cada limite, **o menos favorável dos dois**.
-- **Intervalo:** percentis 2,5 e 97,5 de 10.000 reamostragens, com detector, modelos e cortes fixos. Repetição sem estrato avaliável é descartada e contada; acima de 1%, a decisão é `INCONCLUSIVA`.
+- **Blocos.** Em cada sítio-ano, o bloco é o dia UTC ou a semana ISO com pelo menos uma gravação, **inclusive sem nenhuma detecção**. São dois cálculos separados, porque coros de baleias podem durar vários dias. A decisão usa, para cada limite, **o menos favorável dos dois**.
+- **Sorteio.** Em cada repetição, sorteiam-se com reposição, em cada sítio-ano, tantos blocos quantos ele tem. O mesmo sorteio vale para todos os grupos e modelos, o que preserva o pareamento. Um bloco sorteado `k` vezes entra com peso `k` em todas as contagens e nos pares da AUC.
+- **Eventos na fronteira.** Uma anotação e a detecção pareada a ela pertencem, juntas, ao bloco do início da anotação. Detecção sem par pertence ao bloco do seu próprio início. Nada é cortado nem contado duas vezes.
+- **Denominador nulo.** Se, em qualquer estrato de `S*`, a repetição tiver `A`, `VP_ref` ou `FP_ref` igual a zero, ela é **descartada por inteiro**. Nunca se tira média de parte dos estratos. O número de descartes é publicado; acima de 1%, vale `INCONCLUSIVO_REAMOSTRAGEM`. Não há repetição substituta.
+- **Intervalo.** Percentis 2,5 e 97,5 de 10.000 repetições por tipo de bloco, com detector, modelos e cortes fixos.
+- **Limite da garantia.** Oito semanas são um mínimo operacional; com poucos blocos, a cobertura real pode ficar abaixo de 95%. Com menos de 20 semanas em algum sítio-ano, todo resultado leva a marca "cobertura nominal não garantida".
 - **Relato obrigatório:** número de dias e semanas por sítio-ano e efeito de desenho, isto é, a variância por blocos dividida pela variância por detecções.
 - **Sítios-ano são fixos.** São três, número insuficiente para estimar a variação entre locais. Os intervalos valem para esses três e não para a população de locais possíveis.
 
@@ -203,16 +228,50 @@ Detecções próximas compartilham animal, ruído e propagação; **não são ob
 
 Os controles são executados **somente no ajuste**, antes da abertura do teste.
 
-| Controle | O que se faz | Exigência |
-|---|---|---|
-| Negativo N1 | Embaralhar os rótulos acerto/FP dentro de cada estrato e dia, 20 vezes | AUC média entre 0,45 e 0,55 |
-| Negativo N2 | Comparar com `D_log` (modelo M2) | Faz parte de H3b |
-| Negativo N3 | Deslocar as anotações no tempo, de forma circular, em metade da gravação | Recall ao acaso menor que metade do real, por grupo |
-| Positivo P1 | Chamados reais do quarto mais intenso (razão sinal-ruído na caixa anotada) | Recall do detector ≥ 0,50 por grupo |
-| Positivo P2 | Somar tons de frequência conhecida a ruído real sem anotação e medir `q`, com as durações e razões sinal-ruído observadas no ajuste | `U95(q) < g(q)/2` em pelo menos metade das detecções com par; relato por grupo |
-| Positivo P3 | Acrescentar a M0 um atributo artificial calibrado para elevar a AUC em 0,02 | A análise aponta `Δ1 > 0,01`, com intervalo de 95% inteiro acima de 0,01 |
+| Controle | O que se faz | Exigência | Se falhar |
+|---|---|---|---|
+| Negativo N1 | Embaralhar rótulos dentro de cada estrato e dia (7.1) | AUC condicional compatível com 0,5 | `STOP_LEAKAGE` |
+| Negativo N2 | Comparar com `D_log` (modelo M2) | Faz parte de H3b | — |
+| Negativo N3 | Deslocar as anotações no tempo, de forma circular, em metade da gravação | Recall ao acaso menor que metade do real, por grupo | O grupo sai |
+| Positivo P1 | Chamados reais do quarto mais intenso (razão sinal-ruído na caixa anotada) | Recall do detector ≥ 0,50 por grupo | O grupo sai |
+| Positivo P2 | Somar tons conhecidos a ruído real e medir `q` (7.2) | `q` estável em pelo menos metade das detecções com par, por grupo | O grupo sai de H3b |
+| Positivo P3 | Acrescentar a M0 um atributo artificial de efeito conhecido (7.3) | Ganho detectado em pelo menos 16 de 20 sementes | H3b sem decisão |
 
 P2 e P3 usam sinal artificial apenas para testar o instrumento. Nada deles entra em resultado sobre baleias.
+
+### 7.1 N1: controle de implementação
+
+Embaralhar dentro do dia conserva a diferença de prevalência entre dias. Por isso a AUC comum pode passar de 0,5 sem nenhum erro, e **não** é usada aqui.
+
+- **Medida:** AUC condicional. Em cada estrato, contam-se só os pares acerto–FP **do mesmo dia**; dias sem as duas classes não contribuem. O valor é a fração de pares bem ordenados, com empate valendo meio, e depois a média simples dos estratos do ajuste.
+- **Procedimento:** 200 permutações. Em cada uma, embaralham-se os rótulos por estrato e dia em todo o ajuste, refaz-se M0 na validação por sítio-ano e avalia-se cada sítio-ano no modelo que não o viu.
+- **Exigência:** com média `m` e desvio-padrão `s` das 200 permutações, `|m − 0,5| ≤ 3 s/√200`.
+- **Alcance:** detecta uso indevido de rótulo no código. Não gera valor-p nem evidência sobre baleias. Um procedimento correto falha por acaso em cerca de 0,3% das vezes.
+
+### 7.2 P2: estabilidade da medida de `q`
+
+`g(q)` é a distância relativa de `q` até a fronteira mais próxima em que `H_16` e `D_log` têm o mesmo erro mínimo (Anexo A). Se o erro relativo de `q` for menor que `g(q)`, o dicionário mais próximo não muda.
+
+- **Injeções:** 2.000 por grupo. Cada uma copia de uma detecção do ajuste com par, sorteada com reposição, a duração, as duas frequências e o excesso em dB de cada pico. Somam-se dois tons estáveis, com essas características e fases aleatórias, a um trecho real de ruído do mesmo sítio-ano, a pelo menos 10 s de qualquer anotação ou detecção.
+- **Erro:** `δ = |q̂ − q|/q`, com o estimador da Seção 5.4. Pico não encontrado conta como erro infinito.
+- **`U95`:** percentil 95 de `δ` em 12 faixas por grupo (quartos do menor excesso dos dois picos × terços de duração), calculado em metade das injeções, sorteada. Faixa com menos de 50 injeções nessa metade não tem `U95`.
+- **Cobertura:** na outra metade, `δ ≤ U95` em pelo menos 93% das injeções do grupo. Sem isso, o grupo falha.
+- **Exigência por grupo:** `U95 < g(q)` em pelo menos metade de **todas** as detecções do ajuste com par. Detecção em faixa sem `U95` conta como não atendida.
+- **Alcance:** a estabilidade é uma escolha de controle do instrumento, não condição matemática para haver ganho de AUC. O teste usa tons estáveis; em chamados que variam em frequência, o erro real pode ser maior.
+
+Se nenhum grupo passar, H3b recebe `INCONCLUSIVO_INSTRUMENTAL`.
+
+### 7.3 P3: sensibilidade da comparação
+
+- **Atributo artificial:** `z = a·y + ruído`, com `y = 1` para acerto e `0` para FP, e ruído gaussiano padrão de semente própria.
+- **Separação fixa:** calibração em casey2014, elephantisland2013, greenwich2015 e rosssea2014; verificação em ballenyislands2015, elephantisland2014, kerguelen2005 e maudrise2014.
+- **Calibração:** acha-se por bissecção o `a` com que `M0 + z` supera M0 em 0,02 de AUC, na validação por sítio-ano **dentro da calibração** e na média de 20 sementes. Depois, `a` fica fixo.
+- **Verificação:** M0 e `M0 + z` são treinados na calibração e avaliados na verificação, com 20 sementes novas e os intervalos da Seção 6.4, nos grupos de `G` e nos estratos da verificação que atendam às contagens da Seção 6.1.
+- **Exigência:** ganho médio realizado entre 0,015 e 0,030, e limite inferior acima de 0,01 em pelo menos 16 das 20 sementes. Ganho fora da faixa significa que o controle não é interpretável e conta como falha.
+
+A falha de P3 indica que a análise não enxerga um efeito de 0,02. H3b recebe `INCONCLUSIVO_INSTRUMENTAL`; H3a não depende de P3.
+
+### 7.4 Interrupção
 
 **Interrompe-se, sem abrir o teste, se:**
 
@@ -220,15 +279,14 @@ P2 e P3 usam sinal artificial apenas para testar o instrumento. Nada deles entra
 |---|---|
 | `STOP_INTEGRITY` | Hash, contagem, licença ou versão diferente do registrado |
 | `STOP_EXCLUSIONS` | Exclusões acima de 1% em algum sítio-ano |
-| `STOP_LEAKAGE` | Leitura de material de teste antes do congelamento, sobreposição de horário entre as partes no mesmo local, ou N1 fora da faixa |
-| `STOP_DETECTOR` | Nenhum limiar com precisão de 0,10, ou falha de N3 ou P1 |
-| `STOP_SENSITIVITY` | P3 não detectado |
+| `STOP_LEAKAGE` | Uso de material de teste antes do congelamento além do permitido na pré-validação, sobreposição de horário entre as partes no mesmo local, saída proibida na pré-validação ou falha de N1 |
+| `STOP_DETECTOR` | **Nenhum** grupo mantido. Um grupo sai se não tiver limiar com precisão de 0,10 ou se falhar em N3 ou P1 |
 | `STOP_NONDETERMINISTIC` | Duas execuções iguais com resultados de hash diferente |
 | `STOP_COST` | Qualquer etapa que exija conta de faturamento, serviço pago ou máquina que não seja a padrão gratuita |
 
-**Risco conhecido em P2.** A exigência e o limite teórico estão demonstrados no Anexo A. A viabilidade com chamados reais **não está demonstrada** e pode falhar, sobretudo nos pulsos curtos de baleia-fin.
+Os grupos mantidos (`G` e `G_b`) são registrados no congelamento, antes da abertura. A saída de um grupo não interrompe os demais. Corrigir qualquer falha exige nova versão deste documento.
 
-A falha de P2 não interrompe H3a: H3b recebe `INCONCLUSIVO_INSTRUMENTAL`. Se só um grupo falhar em `STOP_DETECTOR`, ele sai antes da abertura, com registro, e os demais seguem. Corrigir qualquer falha exige nova versão deste documento.
+**Riscos conhecidos.** P2 pode falhar, sobretudo nos pulsos curtos de baleia-fin (Anexo A). P3 pode falhar se os blocos forem poucos. Nos dois casos, H3b termina sem decisão.
 
 **Depois da abertura do teste**, nada se ajusta. Só se repete a execução se ela cair por falha técnica antes de exibir qualquer métrica. Erro de código descoberto depois é corrigido e publicado ao lado do resultado original, e o conjunto passa a ser rotulado como exploratório.
 
@@ -240,19 +298,23 @@ Os limites são os do intervalo de 95% da Seção 6.4, no caso menos favorável.
 |---|---|---|
 | `APROVADA` | Limite inferior de `RFP` ≥ 20% **e** limite superior de `ΔR` ≤ 2 p.p. | Limite inferior de `Δ1` > 0,01 **e** limite inferior de `Δ2` > 0 |
 | `REPROVADA` | Limite superior de `RFP` < 20% **ou** limite inferior de `ΔR` > 2 p.p. | Limite superior de `Δ1` ≤ 0,01 **ou** limite superior de `Δ2` ≤ 0 |
-| `INCONCLUSIVA` | Demais casos | Demais casos |
+| `INCONCLUSIVA` | Seção 8.1 | Seção 8.1 |
 
 ### 8.1 Resultado inconclusivo
 
-`INCONCLUSIVA` é resultado formal, publicado com o mesmo destaque. Os três primeiros motivos são verificados **antes** de aprovar ou reprovar; `INCONCLUSIVO_PRECISAO` cobre os casos restantes. O motivo é sempre informado:
+`INCONCLUSIVA` é resultado formal, publicado com o mesmo destaque. Cada hipótese recebe **um só** código: o primeiro que se aplicar, nesta ordem.
 
-| Código | Quando se aplica |
-|---|---|
-| `INCONCLUSIVO_AMOSTRA` | Menos de seis estratos avaliáveis, ou falta de algum sítio-ano ou de algum grupo mantido |
-| `INCONCLUSIVO_REAMOSTRAGEM` | Mais de 1% das reamostragens descartadas |
-| `INCONCLUSIVO_INSTRUMENTAL` | Falha de P2; vale só para H3b |
-| `INCONCLUSIVO_PRECISAO` | O intervalo contém o limiar: os dados não separam aprovação de reprovação |
-| `NAO_TESTADA` | H3b, quando H3a não foi aprovada |
+| Ordem | H3a | H3b |
+|---:|---|---|
+| 1 | Qualquer `STOP_*`: nenhuma métrica é calculada e não há decisão | Idem |
+| 2 | — | `INCONCLUSIVO_INSTRUMENTAL`: P3 falhou ou nenhum grupo passou em P2 |
+| 3 | — | `NAO_TESTADA`: H3a não foi aprovada |
+| 4 | `INCONCLUSIVO_AMOSTRA`: sem a cobertura mínima da Seção 6.1 para `G` | Idem, para `G_b` |
+| 5 | `INCONCLUSIVO_REAMOSTRAGEM`: mais de 1% de repetições descartadas em algum tipo de bloco | Idem |
+| 6 | `APROVADA` ou `REPROVADA`, pela tabela acima | Idem |
+| 7 | `INCONCLUSIVO_PRECISAO`: o intervalo não separa aprovação de reprovação | Idem |
+
+Falha instrumental (ordem 2) e hipótese não testada (ordem 3) são situações distintas e não podem ser relatadas uma pela outra. A falha instrumental de H3b não afeta H3a.
 
 Se as estimativas centrais atenderem ao critério e os intervalos não, registra-se "direção favorável". Isso **não** é aprovação e não pode ser divulgado como tal.
 
@@ -261,7 +323,7 @@ Se as estimativas centrais atenderem ao critério e os intervalos não, registra
 **O que se poderá dizer:**
 
 - H3a aprovada e H3b não: a conferência ajudou, **sem** contribuição demonstrada do método harmônico.
-- H3b aprovada: o método harmônico acrescentou informação à triagem **nesta base**. Não é evidência biológica.
+- H3b aprovada: o método harmônico trouxe ganho incremental de discriminação **nesta base e nos grupos avaliados**. Não é evidência biológica nem prova de utilidade no ponto de corte.
 - Em qualquer caso: vale para três sítios-ano da Antártida, com este detector. Não demonstra generalização para locais novos, para o litoral brasileiro ou para outras espécies, e não altera, por si só, o nível de maturidade tecnológica (TRL) declarado.
 
 Resultados reprovados e inconclusivos serão publicados com o mesmo destaque.
@@ -270,19 +332,19 @@ Resultados reprovados e inconclusivos serão publicados com o mesmo destaque.
 
 Todas descritivas; nenhuma muda a decisão:
 
-- **S1:** ajuste sem casey2014 e kerguelen2005, para aproximar um teste em local novo.
+- **S1:** ajuste sem casey2014 e kerguelen2005. Aproxima a situação de local novo, mas é descritiva e **não demonstra** generalização geográfica.
 - **S2:** acerto por qualquer sobreposição, no lugar de IoU ≥ 0,3.
 - **S3:** sem as gravações sinalizadas por saturação.
 - **S4:** posição de `H_16` entre 200 dicionários aleatórios de 159 pontos, log-uniformes no mesmo suporte.
 - **S5:** resultado por estrato, precisão, recall, F1 e FP por hora, inclusive para M1 e M2.
-- **S6:** decisão refeita sem cada sítio-ano de teste, um por vez, com os estratos restantes e sem a exigência de seis. Se ela mudar, o resultado leva a marca "depende de um único sítio-ano".
+- **S6:** decisão refeita sem cada sítio-ano de teste, um por vez, com os estratos restantes e sem a exigência de cobertura mínima. Se ela mudar, o resultado leva a marca "depende de um único sítio-ano".
 
 ## 10. Congelamento, reprodutibilidade e rastreabilidade
 
 O registro só vale depois de congelado. Ordem obrigatória, cada passo com aprovação expressa do autor:
 
 1. Aprovação e merge desta emenda.
-2. Código e testes em PR próprio, sem acesso ao teste.
+2. Código e testes em PR próprio, com a pré-validação de metadados da Seção 4 e o seu registro. Sem áudio de teste decodificado.
 3. Execução no ajuste, com controles, faixas, limiares e coeficientes gravados.
 4. **Congelamento:** arquivo com o SHA-256 deste protocolo, do código, da lista de gravações por papel, dos parâmetros e das versões, e o commit de origem.
 5. Abertura única do teste e publicação do resultado, qualquer que seja.
@@ -298,34 +360,44 @@ O registro só vale depois de congelado. Ordem obrigatória, cada passo com apro
 - [ ] Revisão independente deste protocolo, em especial dos limiares da Seção 6.3.
 - [ ] Resposta dos autores da base sobre as duas anotações de elephantisland2013. Não impede o congelamento, porque o pacote está fixado por hash.
 - [ ] Lista nominal de gravações por papel, com hash próprio.
-- [ ] Conferência de horários entre ajuste e teste em Casey e Kerguelen, e contagem de anotadores por parte.
+- [ ] Pré-validação: horários de ajuste e teste em Casey e Kerguelen, anotadores por parte, semanas com gravação por sítio-ano.
 - [ ] Medição do tempo de processamento no ajuste, dentro do limite de seis horas por tarefa do GitHub Actions.
 
 ## Anexo A — Precisão exigida para H3b
 
-**Pergunta.** Com que precisão é preciso medir `q` para saber que ele está mais perto de um ponto de `H_16` do que do ponto vizinho de `D_log`?
+**Pergunta.** Quanto `q` pode variar, por erro de medida, sem que mude o dicionário mais próximo dele?
 
-**Exigência.** Sejam `h(q)` e `d(q)` os pontos mais próximos de `q` em cada dicionário. Pela Seção 6.2 do pré-registro principal, a incerteza relativa de 95% precisa satisfazer
+**Definição.** O erro de projeção usa o ponto mais próximo por diferença absoluta (Seção 3.3 do pré-registro principal). Sejam
 
 $$
-U_{95}(q) < m(q), \qquad m(q)=\frac{|h(q)-d(q)|}{2q}.
+d_H(q)=\min_{r\in H_{16}}|r-q|,\qquad d_D(q)=\min_{r\in D_{log}}|r-q|.
 $$
 
-Para `q` distribuído uniformemente em escala logarítmica entre 1,05 e 12, em 200.001 pontos:
+A **fronteira** `F` é o conjunto dos pontos em que `d_H = d_D`, inclusive empates exatos. Ela já considera a troca de vizinho dentro de cada dicionário. A folga relativa é
 
-| Percentil de `m(q)` | 10 | 25 | **50** | 75 | 90 |
+$$
+g(q)=\min_{x\in F}\frac{|x-q|}{q}.
+$$
+
+Se `|q̂ − q|/q < g(q)`, o vencedor não muda. Um empate conta como fronteira.
+
+**Correção da R1.** A versão anterior usava metade da distância entre os pontos vizinhos, `|h − d|/(2q)`. Isso não garante estabilidade: com `h = 2,00`, `d = 2,02` e `q = 2,0099`, um erro de 0,005 é menor que 0,01 e ainda assim cruza a fronteira, em 2,01. Na distribuição de referência abaixo, a fórmula antiga superestimava a folga em 37% dos valores de `q`.
+
+**Referência.** Para `q` uniforme em escala logarítmica entre 1,05 e 12, em 200.001 pontos:
+
+| Percentil de `g(q)` | 10 | 25 | **50** | 75 | 90 |
 |---|---:|---:|---:|---:|---:|
-| Valor | 0,19% | 0,35% | **0,69%** | 1,16% | 1,66% |
+| Valor | 0,13% | 0,34% | **0,72%** | 1,37% | 2,32% |
 
-| Incerteza obtida em `q` | 0,25% | 0,50% | **0,69%** | 1,0% | 2,0% |
+| Erro relativo de `q` | 0,25% | 0,50% | **0,72%** | 1,0% | 2,0% |
 |---|---:|---:|---:|---:|---:|
-| Fração de `q` distinguível | 83% | 66% | **50%** | 33% | 7% |
+| Fração de `q` com folga maior que o erro | 81% | 64% | **50%** | 36% | 14% |
 
-O valor de cerca de 0,7% é, portanto, a **incerteza máxima para distinguir metade dos valores possíveis**, que é a exigência de P2. Não é uma precisão medida. A distribuição real de `q` é desconhecida e pode mudar esse número.
+O valor de 0,72% é a **mediana da folga nessa distribuição de referência**. Não é precisão medida, nem garantia de classificação, nem limiar do protocolo: P2 usa o `g(q)` de cada detecção, com a distribuição real de `q`, hoje desconhecida.
 
-**Em hertz.** Como `q = f₂/f₁`, com erros independentes e iguais, `U(q) ≈ √2 · U(f)`. Cada pico precisa de cerca de 0,49%: **0,10 Hz em 20 Hz** e 0,39 Hz em 80 Hz.
+**Em hertz.** Como `q = f₂/f₁`, se os erros relativos forem pequenos, independentes e iguais, `U(q) ≈ √2 · U(f)`. Para 0,72%, cada pico precisa de cerca de 0,51%: **0,10 Hz em 20 Hz** e 0,40 Hz em 80 Hz.
 
-**Limite teórico.** Para um tom real, estável e isolado em ruído branco, com `N` amostras à taxa `f_s = 250 Hz` e razão sinal-ruído por amostra `SNR = A²/(2σ²)`, o limite de Cramér–Rao é
+**Limite teórico.** Para um tom real, estável e isolado em ruído branco gaussiano, com amplitude, fase e frequência desconhecidas, com `N` amostras à taxa `f_s = 250 Hz` e razão sinal-ruído por amostra `SNR = A²/(2σ²)`, o limite de Cramér–Rao é aproximadamente (Kay, 1993, *Fundamentals of Statistical Signal Processing: Estimation Theory*, cap. 3; válido para frequência afastada de zero e de `f_s/2`)
 
 $$
 \operatorname{var}(\hat f)\ge\left(\frac{f_s}{2\pi}\right)^2\frac{12}{SNR\,N(N^2-1)}.
@@ -339,21 +411,45 @@ $$
 
 Valores de `1,96 × desvio-padrão mínimo`, a comparar com 0,10 Hz.
 
-**Leitura.** Em tons de vários segundos, como a unidade A da baleia-azul, a física não impede a medição. Em sinais de 1 s, ela já é impossível a −6 dB, mesmo no caso ideal. Pulsos de baleia-fin e chamados descendentes variam em frequência, e o modelo de tom estável não se aplica a eles. O limite é um piso: ruído colorido, multipercurso e sobreposição pioram o resultado. Assim, a viabilidade é **plausível para `ABZ`, duvidosa para `BP` e `D` e não demonstrada para nenhum**. Só P2 responde.
+**Leitura.** Em tons de vários segundos, como a unidade A da baleia-azul, a física não impede a medição. Em sinais de 1 s, ela já é impossível a −6 dB, mesmo no caso ideal. Pulsos de baleia-fin e chamados descendentes variam em frequência, e o modelo de tom estável não se aplica a eles. O limite é um piso para estimadores sem viés, e não uma garantia com poucas amostras: ruído colorido, multipercurso e sobreposição pioram o resultado. Assim, a viabilidade é **plausível para `ABZ`, duvidosa para `BP` e `D` e não demonstrada para nenhum**. Só P2 responde.
 
-**Reprodução dos dois primeiros quadros:**
+**Reprodução dos dois primeiros quadros.** A fronteira foi conferida por busca direta em 500 valores de `q`, sem discordância.
 
 ```python
 import numpy as np
 from math import gcd
 H = np.array(sorted({a / b for a in range(1, 17) for b in range(1, 17) if gcd(a, b) == 1}))
 D = np.exp(np.linspace(-np.log(16), np.log(16), 159))
+def dist(S, x):
+    i = np.clip(np.searchsorted(S, x), 1, len(S) - 1)
+    return np.minimum(np.abs(x - S[i - 1]), np.abs(S[i] - x))
+meio = lambda S: (S[1:] + S[:-1]) / 2
+v = np.unique(np.concatenate([H, D, meio(H), meio(D)]))   # entre vértices, dist(H) - dist(D) é linear
+f = dist(H, v) - dist(D, v)
+t = np.nonzero(f[:-1] * f[1:] < 0)[0]
+F = v[t] + (v[t + 1] - v[t]) * f[t] / (f[t] - f[t + 1])
+F = np.unique(np.concatenate([F, v[np.abs(f) < 1e-13]]))  # fronteiras, inclusive empates exatos
 q = np.exp(np.linspace(np.log(1.05), np.log(12), 200001))
-perto = lambda S: np.array([S[np.abs(S - x).argmin()] for x in q])
-m = 50 * np.abs(perto(H) - perto(D)) / q
-print(np.percentile(m, [10, 25, 50, 75, 90]), [(m > u).mean() for u in (0.25, 0.5, 0.69, 1, 2)])
+i = np.searchsorted(F, q)
+g = 100 * np.minimum(q - F[i - 1], F[i] - q) / q
+print(np.percentile(g, [10, 25, 50, 75, 90]).round(2), [round((g > u).mean(), 2) for u in (0.25, 0.5, 0.72, 1, 2)])
 ```
 
 ## Registro da revisão R1
 
 Alterações pedidas por auditoria antes do congelamento e sem nenhum resultado disponível: denominadores e detector de referência; intervalos por dia e por semana; justificativa dos limiares; motivos de resultado inconclusivo e proibições posteriores; localização da divergência de contagem; verificação de vazamento, com validação interna refeita por inteiro; Anexo A. Corrigido o valor de 0,14 Hz da redação anterior, que atribuía todo o erro a um só pico: o correto é cerca de 0,10 Hz por pico. Os limiares não mudaram.
+
+## Registro da revisão R2
+
+Responde ao parecer independente de 24/12/2026, antes do congelamento e sem nenhum resultado disponível. **Os limiares de 20%, 2 p.p. e 0,01 não mudaram.**
+
+| Item | Alteração | Seção |
+|---|---|---|
+| B1 | Pré-validação de metadados separada da avaliação | 4 e 10 |
+| B2 | Estratos fixos; sorteio, fronteiras, denominador nulo e descarte definidos | 6.1 e 6.4 |
+| B3 | N1 com AUC condicional ao dia e 200 permutações com novo ajuste | 7.1 |
+| B4 | `g(q)` definido pela fronteira real; percentis recalculados | 7.2 e Anexo A |
+| B5 | P2 e P3 especificados; calibração separada da verificação | 7.2 e 7.3 |
+| B6 | Saída de grupo separada da parada geral; precedência dos códigos | 6.1, 7.4 e 8.1 |
+
+Mudanças de regra que a auditoria deve conferir: o segundo pico passa a exigir 12 dB, e não 3 dB, porque o estimador não estava definido; P2 passa a decidir por grupo; a falha de P3 deixa de parar todo o experimento e atinge só H3b; e a cobertura mínima passa a depender do número de grupos mantidos, continuando em seis estratos quando há três.
