@@ -128,11 +128,13 @@ def test_caixa_alem_do_espectro_e_mantida_e_contada(tmp_path):
     t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=_troca(2, "126")))
     assert not rel["falhas"] and rel["observacoes"] == {"frequência máxima acima do limite de Nyquist": 1}
     assert t["anotacoes"][0]["freq_max_hz"] == 126.0
+    assert t["anotacoes"][0]["ressalva"] == "frequência máxima acima de Nyquist"
 
 
 def test_repeticao_na_origem_e_observada_sem_apagar(tmp_path):
     t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=linha() * 2))
     assert rel["observacoes"] == {"anotação idêntica repetida na origem": 1} and len(t["anotacoes"]) == 2
+    assert [a["ressalva"] for a in t["anotacoes"]] == [None, "repetida na origem"]
 
 
 def test_mesmo_audio_no_ajuste_e_no_teste_e_falha(tmp_path):
@@ -154,7 +156,8 @@ def test_falha_nao_gera_arquivo_de_carga(tmp_path, monkeypatch):
     z = pacote(tmp_path / "b.zip", linhas=_troca(1, "-1"))
     (tmp_path / "r.json").write_text(json.dumps(registro(z)))
     sha = hashlib.sha256(z.read_bytes()).hexdigest()
-    base = ["x", str(z), str(tmp_path / "r.json"), str(tmp_path / "saida"), "--gravacoes=2", "--anotacoes=1"]
+    base = ["x", str(z), str(tmp_path / "r.json"), str(tmp_path / "saida"), "--gravacoes=2", "--anotacoes=1",
+            f"--manifesto={rodar(z)[2]['sha256_manifesto']}"]
     for argumentos, motivo in ((f"--sha256={sha}", "bloqueantes"), ("--sha256=0", "difere")):
         monkeypatch.setattr(sys, "argv", base + [argumentos])
         with pytest.raises(SystemExit, match=motivo):
@@ -171,7 +174,8 @@ def ensaio(tmp_path):
     t, _, rel = rodar(z)
     for nome, linhas in t.items():
         (tmp_path / f"{nome}.ndjson").write_text("".join(json.dumps(x) + "\n" for x in linhas))
-    return ensaio_sql, ensaio_sql.Ensaio(tmp_path, 2, 1, rel["sha256_pacote"])
+    return ensaio_sql, ensaio_sql.Ensaio(
+        tmp_path, 2, 1, rel["sha256_pacote"], rel["md5_pacote"], rel["sha256_manifesto"])
 
 
 def test_consultas_carregam_uma_vez_e_reconhecem_o_estado(ensaio):
@@ -179,7 +183,7 @@ def test_consultas_carregam_uma_vez_e_reconhecem_o_estado(ensaio):
     assert e.estado() == "vazio"
     e.carga()
     assert e.estado() == "completo"
-    with pytest.raises(modulo.Recusada, match="já carregado"):
+    with pytest.raises(modulo.Recusada, match="já há dados"):
         e.carga()
     assert e.estado() == "completo"
 
@@ -187,7 +191,11 @@ def test_consultas_carregam_uma_vez_e_reconhecem_o_estado(ensaio):
 @pytest.mark.parametrize("estrago", [
     "DELETE FROM {}.anotacoes", "INSERT INTO {0}.gravacoes SELECT * FROM {0}.gravacoes LIMIT 1",
     "UPDATE {}.gravacoes SET sha256 = 'x' WHERE parte_origem = 'train'", "UPDATE {}.anotacoes SET gravacao_id = 'x'",
-    "UPDATE {}.pacotes SET sha256_snapshot = 'x'", "DELETE FROM {}.splits WHERE papel = 'teste'",
+    "UPDATE {}.pacotes SET sha256_snapshot = 'x'", "UPDATE {}.fontes SET licenca = 'CC BY-NC 4.0'",
+    "UPDATE {}.gravacoes SET uso_comercial_permitido = false", "UPDATE {}.splits SET papel = 'ajuste'",
+    "UPDATE {}.gravacoes SET sha256 = 'x'", "UPDATE {}.anotacoes SET rotulo = 'golfinho'",
+    "UPDATE {}.anotacoes SET freq_min_hz = 200, freq_max_hz = 201", "UPDATE {}.anotacoes SET fim = inicio",
+    "UPDATE {}.anotacoes SET freq_max_hz = 126", "UPDATE {}.splits SET manifesto_sha256 = 'x'", "DELETE FROM {}.splits WHERE papel = 'teste'",
 ])
 def test_dado_estragado_nao_e_consolidado_nem_aceito(ensaio, estrago):
     modulo, e = ensaio
@@ -208,6 +216,6 @@ def test_dado_estragado_nao_e_consolidado_nem_aceito(ensaio, estrago):
 def test_falha_dentro_da_transacao_desfaz_tudo(ensaio):
     modulo, e = ensaio
     e.con.execute("INSERT INTO hmal_cc_by.splits SELECT * FROM hmal_tmp.splits")
-    with pytest.raises(modulo.Recusada, match="final"):
+    with pytest.raises(modulo.Recusada, match="já há dados"):
         e.carga()
     assert e.con.execute("SELECT COUNT(*) FROM hmal_cc_by.gravacoes").fetchone()[0] == 0

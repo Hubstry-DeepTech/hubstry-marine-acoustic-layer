@@ -1,7 +1,12 @@
 name: Pipeline sprint 1 (carga da base aberta)
 
 # Leva a base BioDCASE 2026 ao Google Cloud: pacote no armazenamento privado, tabelas no BigQuery. Não aplica detector.
-# Antes de baixar, consulta o banco: se a carga já existe e confere por inteiro, termina sem baixar nem gravar nada.
+# Antes de baixar, confere as tabelas (estado.sql) e os arquivos guardados (acervo.sh). Se os dois estiverem completos,
+# termina sem baixar nem gravar. Se só os arquivos faltarem, repõe os arquivos sem tocar nas tabelas.
+#
+# O "tudo ou nada" vale para as tabelas do BigQuery. O envio ao Cloud Storage não faz parte da transação: uma tentativa
+# interrompida pode deixar arquivos lá, que a próxima execução confere e reaproveita.
+#
 # Dados: DOI 10.5281/zenodo.18832958, CC BY 4.0. Preparação da nuvem: pipeline/configurar_gcp.py
 #
 # O nome deste arquivo faz parte da regra de acesso no Google Cloud: renomeá-lo bloqueia a carga.
@@ -31,6 +36,7 @@ jobs:
       PACOTE: biodcase-2026-task2-v2
       DATA_MD5: 1105fa1f707fe9f270ccc3ad05ddb7d0
       DATA_SHA256: 8d12a38d18488c4611605a6434307445d4f0123e4d3e87676dad8a05378fd57d
+      MANIFESTO_SHA256: 43e625d8d3f765215e4142039bc51d790722765abdc3c3ceeea5094571309e70
       N_GRAVACOES: "6591"
       N_ANOTACOES: "76195"
       CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
@@ -62,55 +68,58 @@ jobs:
           gcloud auth login --cred-file="$CRED" --quiet >/dev/null
           gcloud config set project "$PROJETO" >/dev/null 2>&1
 
-      - name: Estado atual do banco
+      - name: Estado atual das tabelas e dos arquivos
         id: estado
         shell: bash
         run: |
           set -euo pipefail
-          estado=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
-          echo "Estado: $estado"
-          echo "valor=$estado" >> "$GITHUB_OUTPUT"
-          case "$estado" in
-            completo) echo "::notice::A carga já existe e confere por inteiro. Nada a fazer." ;;
-            vazio) ;;
-            *) echo "::error::O banco tem uma carga que não confere. Nada foi alterado; é preciso analisar."; exit 1 ;;
+          tabelas=$(pipeline/consultar.sh pipeline/estado.sql | tail -1)
+          arquivos=$(pipeline/acervo.sh)
+          echo "Tabelas: $tabelas. Arquivos: $arquivos."
+          case "$tabelas" in
+            vazio | completo) ;;
+            *) echo "::error::As tabelas têm uma carga que não confere. Nada foi alterado; é preciso analisar."; exit 1 ;;
           esac
+          preparar=sim
+          if [ "$tabelas" = completo ] && [ "$arquivos" = completo ]; then
+            preparar=nao
+            echo "::notice::Tabelas, pacote (MD5) e evidências conferidos. Nada a fazer."
+          fi
+          { echo "tabelas=$tabelas"; echo "preparar=$preparar"; } >> "$GITHUB_OUTPUT"
 
       - name: Baixar e conferir
-        if: steps.estado.outputs.valor == 'vazio'
+        if: steps.estado.outputs.preparar == 'sim'
         run: pipeline/baixar_base.sh "$WORKDIR"
 
       - name: Catalogar e validar
-        if: steps.estado.outputs.valor == 'vazio'
+        if: steps.estado.outputs.preparar == 'sim'
         shell: bash
         run: |
           set -euo pipefail
           balde="gs://$PROJETO-cc-by"
           python3 pipeline/catalogar.py "$WORKDIR/base.zip" "$WORKDIR/zenodo.json" "$WORKDIR/catalogo" \
             --gcs-uri "$balde/pacotes/$PACOTE/base.zip" --evidencia-uri "$balde/evidencias/$PACOTE/zenodo.json" \
-            --commit "$GITHUB_SHA" --sha256 "$DATA_SHA256" --gravacoes "$N_GRAVACOES" --anotacoes "$N_ANOTACOES"
+            --commit "$GITHUB_SHA" --sha256 "$DATA_SHA256" --manifesto "$MANIFESTO_SHA256" --gravacoes "$N_GRAVACOES" --anotacoes "$N_ANOTACOES"
 
       - name: Enviar pacote, evidências e tabelas intermediárias
-        if: steps.estado.outputs.valor == 'vazio'
+        if: steps.estado.outputs.preparar == 'sim'
         shell: bash
         run: |
           set -euo pipefail
           balde="gs://$PROJETO-cc-by"
           pacote="$balde/pacotes/$PACOTE/base.zip"
           gcloud storage cp --no-clobber --custom-metadata="sha256=$DATA_SHA256" "$WORKDIR/base.zip" "$pacote" >/dev/null
-          recebido=$(gcloud storage objects describe "$pacote" --format='value(md5_hash)')
-          esperado=$(python3 -c 'import base64, sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "$DATA_MD5")
-          if [ "$recebido" != "$esperado" ]; then
-            echo "::error::A cópia no armazenamento difere do original"
+          gcloud storage cp --no-clobber "$WORKDIR"/catalogo/evidencias/* "$balde/evidencias/$PACOTE/" >/dev/null
+          if [ "$(pipeline/acervo.sh)" != completo ]; then
+            echo "::error::O envio não foi confirmado no armazenamento"
             exit 1
           fi
-          gcloud storage cp --no-clobber "$WORKDIR"/catalogo/evidencias/* "$balde/evidencias/$PACOTE/" >/dev/null
           # Esta pasta some sozinha em 30 dias; as evidências acima ficam.
           gcloud storage cp "$WORKDIR"/catalogo/tabelas/* "$balde/intermediario/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" >/dev/null
           echo "Envio conferido"
 
       - name: Carregar tabelas, tudo ou nada
-        if: steps.estado.outputs.valor == 'vazio'
+        if: steps.estado.outputs.tabelas == 'vazio'
         shell: bash
         run: |
           set -euo pipefail

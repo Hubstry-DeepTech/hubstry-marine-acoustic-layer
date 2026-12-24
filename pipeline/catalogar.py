@@ -193,15 +193,22 @@ def catalogar(zip_path, registro, gcs_uri, evidencia_uri, commit, agora=None):
                 elif inicio < comeco - FOLGA or fim > termino + FOLGA:
                     anotar(observacoes, "anotação ultrapassa a gravação em mais de 1 s", aqui)
                 conteudo = (gid, linha["annotation"], linha["annotator"], baixa, alta, inicio, fim)
-                if conteudo in vistas:
+                repetida = conteudo in vistas
+                if repetida:
                     anotar(observacoes, "anotação idêntica repetida na origem", aqui)
                 vistas.add(conteudo)
+                ressalvas = []
+                if alta > g["taxa_hz"] / 2:
+                    ressalvas.append("frequência máxima acima de Nyquist")
+                if repetida:
+                    ressalvas.append("repetida na origem")
                 anotacoes.append({
                     "anotacao_id": f"{PACOTE_ID}/{parte}/{p[-1]}#{n}", "gravacao_id": gid,
                     "rotulo": linha["annotation"], "anotador": linha["annotator"] or None,
                     "freq_min_hz": baixa, "freq_max_hz": alta, "inicio": inicio.isoformat(), "fim": fim.isoformat(),
                     "arquivo_anotacao": nome, "arquivo_anotacao_sha256": resumo,
                     "origem_anotacao": "especialistas, distribuída no pacote",
+                    "ressalva": "; ".join(ressalvas) or None,
                 })
 
     if len({a["anotacao_id"] for a in anotacoes}) != len(anotacoes):
@@ -247,6 +254,7 @@ def main():
     a.add_argument("--evidencia-uri", default="")
     a.add_argument("--commit", default="")
     a.add_argument("--sha256", required=True)
+    a.add_argument("--manifesto", required=True)
     a.add_argument("--gravacoes", type=int, required=True)
     a.add_argument("--anotacoes", type=int, required=True)
     o = a.parse_args()
@@ -258,6 +266,8 @@ def main():
     print(json.dumps(relatorio, ensure_ascii=False, indent=2))
     if relatorio["sha256_pacote"] != o.sha256:
         raise SystemExit("::error::SHA-256 calculado pelo catalogador difere do congelado")
+    if relatorio["sha256_manifesto"] != o.manifesto:
+        raise SystemExit("::error::A lista de hashes das gravações difere da congelada")
     if (relatorio["gravacoes"], relatorio["anotacoes"]) != (o.gravacoes, o.anotacoes):
         raise SystemExit("::error::Contagem diferente da esperada")
     if relatorio["falhas"]:
