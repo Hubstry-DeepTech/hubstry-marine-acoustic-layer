@@ -98,7 +98,7 @@ def _troca(i, valor):
     (_troca(1, "30"), "frequência mínima maior que a máxima"),
     (_troca(2, "126"), "frequência acima do limite de Nyquist"),
     (_troca(2, ""), "valor ilegível"),
-    (_troca(3, "2014-01-01T00:00:00"), "horário sem fuso"),
+    (_troca(3, "ontem"), "valor ilegível"),
     (_troca(4, "2014-01-01T00:00:00+00:00"), "fim não é posterior ao início"),
     (linha("bma", "25", "28", "2015-01-01T00:00:00+00:00", "2015-01-01T00:00:01+00:00"), "anotação fora da gravação"),
 ])
@@ -110,6 +110,18 @@ def test_outro_fuso_e_convertido_para_utc(tmp_path):
     l = linha("bma", "25", "28", "2013-12-31T21:00:00-03:00", "2013-12-31T21:00:01-03:00")
     t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=l))
     assert not rel["falhas"] and t["anotacoes"][0]["inicio"] == "2014-01-01T00:00:00+00:00"
+
+
+def test_sem_fuso_e_lido_como_utc_e_contado(tmp_path):
+    l = linha("bma", "25", "28", "2014-01-01T00:00:00", "2014-01-01T00:00:01")
+    t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=l))
+    assert not rel["falhas"] and rel["observacoes"] == {"horário sem fuso, lido como UTC": 1}
+    assert t["anotacoes"][0]["inicio"] == "2014-01-01T00:00:00+00:00"
+
+
+def test_hora_local_disfarcada_de_utc_e_falha(tmp_path):
+    l = linha("bma", "25", "28", "2013-12-31T21:00:00", "2013-12-31T21:00:01")
+    assert "anotação fora da gravação" in rodar(pacote(tmp_path / "b.zip", linhas=l))[2]["falhas"]
 
 
 def test_repeticao_na_origem_e_observada_sem_apagar(tmp_path):

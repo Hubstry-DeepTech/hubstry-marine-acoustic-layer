@@ -2,8 +2,9 @@
 
 Só cataloga e confere: não aplica filtro nem detector. Falha bloqueante interrompe antes de qualquer envio.
 
-Horários: o registro no Zenodo declara nomes de arquivo e anotações em "Zulu Time" (UTC). Os nomes não trazem fuso e são
-lidos como UTC por essa declaração; nas anotações o fuso é obrigatório, e a falta dele é erro.
+Horários: o registro no Zenodo declara nomes de arquivo e anotações em "Zulu Time" (UTC) e descreve as anotações com fuso
+explícito, mas os arquivos distribuídos não o trazem. Sem fuso, o horário é lido como UTC por essa declaração e contado no
+relatório. A leitura é conferida pelos dados: toda anotação precisa cair dentro da gravação a que pertence.
 """
 
 import argparse
@@ -90,10 +91,11 @@ def inicio_gravacao(arquivo):
 
 
 def instante(texto):
+    """Devolve o horário em UTC e se o fuso veio escrito na origem."""
     t = datetime.fromisoformat(texto)
     if t.tzinfo is None:
-        raise ValueError("horário sem fuso")
-    return t.astimezone(timezone.utc)
+        return t.replace(tzinfo=timezone.utc), False
+    return t.astimezone(timezone.utc), True
 
 
 def catalogar(zip_path, registro, gcs_uri, evidencia_uri, commit, agora=None):
@@ -165,10 +167,12 @@ def catalogar(zip_path, registro, gcs_uri, evidencia_uri, commit, agora=None):
                     continue
                 try:
                     baixa, alta = float(linha["low_frequency"]), float(linha["high_frequency"])
-                    inicio, fim = instante(linha["start_datetime"]), instante(linha["end_datetime"])
-                except ValueError as erro:
-                    anotar(falhas, "horário sem fuso" if "fuso" in str(erro) else "valor ilegível", aqui)
+                    (inicio, fuso_i), (fim, fuso_f) = map(instante, (linha["start_datetime"], linha["end_datetime"]))
+                except ValueError:
+                    anotar(falhas, "valor ilegível", aqui)
                     continue
+                if not (fuso_i and fuso_f):
+                    anotar(observacoes, "horário sem fuso, lido como UTC", aqui)
                 if linha["annotation"] not in ROTULOS:
                     anotar(falhas, "rótulo não previsto", aqui)
                 if not (math.isfinite(baixa) and math.isfinite(alta)) or baixa < 0:
