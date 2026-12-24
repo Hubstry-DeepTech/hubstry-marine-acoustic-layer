@@ -179,8 +179,11 @@ def catalogar(zip_path, registro, gcs_uri, evidencia_uri, commit, agora=None):
                     anotar(falhas, "frequência não finita ou negativa", aqui)
                 elif baixa > alta:
                     anotar(falhas, "frequência mínima maior que a máxima", aqui)
+                elif baixa >= g["taxa_hz"] / 2:
+                    anotar(falhas, "faixa inteira acima do limite de Nyquist", aqui)
                 elif alta > g["taxa_hz"] / 2:
-                    anotar(falhas, "frequência acima do limite de Nyquist", aqui)
+                    # O especialista desenhou a caixa além do topo do espectro. O valor original é mantido.
+                    anotar(observacoes, "frequência máxima acima do limite de Nyquist", f"{aqui}: {alta} Hz")
                 if fim <= inicio:
                     anotar(falhas, "fim não é posterior ao início", aqui)
                 comeco = datetime.fromisoformat(g["inicio"])

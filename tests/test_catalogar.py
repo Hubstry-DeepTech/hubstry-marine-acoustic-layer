@@ -96,7 +96,7 @@ def _troca(i, valor):
     (_troca(1, "nan"), "frequência não finita ou negativa"),
     (_troca(1, "-1"), "frequência não finita ou negativa"),
     (_troca(1, "30"), "frequência mínima maior que a máxima"),
-    (_troca(2, "126"), "frequência acima do limite de Nyquist"),
+    (linha("bma", "125", "126", *PADRAO[3:]), "faixa inteira acima do limite de Nyquist"),
     (_troca(2, ""), "valor ilegível"),
     (_troca(3, "ontem"), "valor ilegível"),
     (_troca(4, "2014-01-01T00:00:00+00:00"), "fim não é posterior ao início"),
@@ -124,6 +124,12 @@ def test_hora_local_disfarcada_de_utc_e_falha(tmp_path):
     assert "anotação fora da gravação" in rodar(pacote(tmp_path / "b.zip", linhas=l))[2]["falhas"]
 
 
+def test_caixa_alem_do_espectro_e_mantida_e_contada(tmp_path):
+    t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=_troca(2, "126")))
+    assert not rel["falhas"] and rel["observacoes"] == {"frequência máxima acima do limite de Nyquist": 1}
+    assert t["anotacoes"][0]["freq_max_hz"] == 126.0
+
+
 def test_repeticao_na_origem_e_observada_sem_apagar(tmp_path):
     t, _, rel = rodar(pacote(tmp_path / "b.zip", linhas=linha() * 2))
     assert rel["observacoes"] == {"anotação idêntica repetida na origem": 1} and len(t["anotacoes"]) == 2
@@ -145,7 +151,7 @@ def test_registro_que_nao_comprova_a_fonte_reprova(tmp_path, troca):
 
 
 def test_falha_nao_gera_arquivo_de_carga(tmp_path, monkeypatch):
-    z = pacote(tmp_path / "b.zip", linhas=_troca(2, "126"))
+    z = pacote(tmp_path / "b.zip", linhas=_troca(1, "-1"))
     (tmp_path / "r.json").write_text(json.dumps(registro(z)))
     sha = hashlib.sha256(z.read_bytes()).hexdigest()
     base = ["x", str(z), str(tmp_path / "r.json"), str(tmp_path / "saida"), "--gravacoes=2", "--anotacoes=1"]

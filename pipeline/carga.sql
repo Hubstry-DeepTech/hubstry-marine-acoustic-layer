@@ -20,7 +20,7 @@ ASSERT NOT EXISTS (
   AS 'áudio idêntico no ajuste e no teste';
 ASSERT NOT EXISTS (
   SELECT 1 FROM `hmal_tmp.anotacoes` a JOIN `hmal_tmp.gravacoes` g USING (gravacao_id)
-  WHERE a.freq_min_hz < 0 OR a.freq_min_hz > a.freq_max_hz OR a.freq_max_hz > g.taxa_hz / 2 OR a.fim <= a.inicio)
+  WHERE a.freq_min_hz < 0 OR a.freq_min_hz > a.freq_max_hz OR a.freq_min_hz >= g.taxa_hz / 2 OR a.fim <= a.inicio)
   AS 'anotação com frequência ou horário inválido';
 SET manifesto = (
   SELECT TO_HEX(SHA256(STRING_AGG(CONCAT(sha256, '  ', caminho_no_pacote, '\n'), '' ORDER BY caminho_no_pacote)))
