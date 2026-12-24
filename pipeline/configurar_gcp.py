@@ -104,6 +104,10 @@ def membros(politica):
     return {(b["role"], m) for b in (politica or {}).get("bindings", []) for m in b.get("members", [])}
 
 
+class Pendente(Ressalva):
+    """Ressalva que pode se resolver sozinha em minutos; a conferência final espera um pouco por ela."""
+
+
 class Nuvem:
     def __init__(self, projeto, origem, orcamento=None, rodar=executar, dormir=time.sleep, dizer=print):
         self.projeto, self.origem, self.orcamento = projeto, origem, orcamento
@@ -286,10 +290,17 @@ class Nuvem:
                 return None
             return Ressalva("NÃO APLICADA: não há limite diário de consultas; resta só o limite de 1 GB por consulta "
                             "do workflow")
-        return self.comparar([
+        valores, esperado = p.get("quotaConfig", {}), str(self.valor_cota())
+        problemas = self.comparar([
             ("cota", p.get("quotaId"), COTA_ID), ("serviço", p.get("service"), "bigquery.googleapis.com"),
-            ("limite", str(p.get("quotaConfig", {}).get("preferredValue")), str(self.valor_cota())),
+            ("limite pedido", str(valores.get("preferredValue")), esperado),
         ])
+        concedido = valores.get("grantedValue")
+        if problemas or str(concedido) == esperado:
+            return problemas
+        # Pedir não é aplicar: só o valor concedido pelo Google conta como limite em vigor.
+        return Pendente(f"PEDIDA, MAS NÃO CONFIRMADA: o Google ainda não concedeu o limite (valor em vigor: "
+                        f"{concedido or 'não informado'}). Rode de novo mais tarde para conferir")
 
     def c_balde(self):
         b = self.gcloud("storage", "buckets", "describe", f"gs://{self.balde}", "--raw")
@@ -524,7 +535,9 @@ def concluido(estado):
 def situacao_cota(estado):
     r = (estado or {}).get("cota diária", "ausente")
     if r == "ok":
-        return f"APLICADA: {COTA_GIB} GiB de consultas por dia no projeto (limite aproximado)"
+        return f"APLICADA e confirmada pelo Google: {COTA_GIB} GiB de consultas por dia (limite aproximado)"
+    if isinstance(r, Ressalva):
+        return str(r)
     return f"AINDA NÃO APLICADA: será pedida ao Google agora ({COTA_GIB} GiB por dia, limite aproximado)"
 
 
@@ -565,7 +578,7 @@ GitHub:         só o workflow sprint1-carga.yml, na main, sem chave
         dizer("\nConferindo o resultado...")
         for tentativa in range(6):
             estado = nuvem.conferir()
-            if concluido(estado):
+            if concluido(estado) and not isinstance(estado["cota diária"], Pendente):
                 break
             if tentativa < 5:
                 nuvem.dormir(20)

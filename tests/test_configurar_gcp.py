@@ -124,7 +124,8 @@ class NuvemFalsa:
                                    for x in self.op(c, "threshold-rule", todos=True)], "notificationsRule": {}})
         elif "preferences create" in t:
             r["cota"] = {"quotaId": self.op(c, "quota-id"), "service": self.op(c, "service"),
-                         "quotaConfig": {"preferredValue": self.op(c, "preferred-value")}}
+                         "quotaConfig": {"preferredValue": self.op(c, "preferred-value"),
+                                         "grantedValue": r.get("concede", self.op(c, "preferred-value"))}}
         elif "buckets create" in t:
             regra = json.loads(Path(self.op(c, "lifecycle-file")).read_text())
             r["balde"] = {"projectNumber": "42", "location": self.op(c, "location").upper(), "lifecycle": regra,
@@ -204,7 +205,7 @@ def test_cria_tudo_e_confere():
 def test_repetir_nao_altera_nada(pronta):
     antes = copy.deepcopy(pronta.r)
     ok, tela = rodar(pronta, resposta="não deveria perguntar")
-    assert ok and "NUMERO=42" in tela and "APLICADA: 10 GiB" in tela and not pronta.mudancas and pronta.r == antes
+    assert ok and "NUMERO=42" in tela and "APLICADA e confirmada pelo Google: 10 GiB" in tela and not pronta.mudancas and pronta.r == antes
 
 
 def test_recusa_e_modo_de_conferencia_nao_alteram():
@@ -304,6 +305,19 @@ def test_cota_recusada_aparece_como_conferencia_parcial():
     ok, tela = rodar(f)
     assert ok and "CONFERÊNCIA PARCIAL" in tela and "cota diária: NÃO APLICADA" in tela
     assert "Todos os itens foram conferidos" not in tela
+
+
+def test_cota_pedida_e_nao_concedida_nao_conta_como_aplicada():
+    f = NuvemFalsa()
+    f.r["concede"] = "209715200"
+    ok, tela = rodar(f)
+    assert ok and "CONFERÊNCIA PARCIAL" in tela and "PEDIDA, MAS NÃO CONFIRMADA" in tela and "209715200" in tela
+    f.mudancas.clear()
+    ok, tela = rodar(f)
+    assert ok and "PEDIDA, MAS NÃO CONFIRMADA" in tela and not f.mudancas
+    f.r["cota"]["quotaConfig"]["grantedValue"] = "10240"
+    ok, tela = rodar(f)
+    assert ok and "Todos os itens foram conferidos, inclusive a cota diária" in tela and not f.mudancas
 
 
 def test_permissoes_herdadas_ilegiveis_aparecem_como_conferencia_parcial(pronta):
